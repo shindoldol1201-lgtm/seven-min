@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#050505">
+<title>7분 — 백야병원</title>
+<style>
+:root { --ink: #e9e4da; --dim: #9c958a; --red: #e03b3b; --bg: #050505; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 15px/1.5 'Noto Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', 'WenQuanYi Zen Hei', system-ui, sans-serif; overflow: hidden; user-select: none; }
+canvas#view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+.layer { position: fixed; inset: 0; pointer-events: none; }
+.mono { font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+.dim { color: var(--dim); } .red { color: var(--red); }
+.hidden { display: none !important; }
+
+/* 화면 효과 */
+#vignette { background: radial-gradient(ellipse at center, rgba(0,0,0,0) 45%, rgba(0,0,0,.75) 100%); }
+#grain { opacity: .09; mix-blend-mode: screen; width: 100%; height: 100%; image-rendering: pixelated; }
+#hurt { background: radial-gradient(ellipse at center, rgba(120,0,0,0) 30%, rgba(150,0,0,.85) 100%); opacity: 0; transition: opacity .3s; }
+#flash { background: #fff; opacity: 0; }
+#static { opacity: 0; mix-blend-mode: screen; width: 100%; height: 100%; image-rendering: pixelated; }
+#cam { display: none; }
+#cam.on { display: block; box-shadow: inset 0 0 160px 40px rgba(0,0,0,.8); }
+#cam .rec { position: absolute; left: 40px; top: 36px; font-size: 20px; color: #fff; letter-spacing: .1em; }
+#cam .rec::before { content: '●'; color: #f33; margin-right: 8px; animation: blink 1s steps(1) infinite; }
+#cam .frame { position: absolute; inset: 26px; border: 2px solid rgba(255,255,255,.35); }
+#cam .batt { position: absolute; right: 40px; top: 36px; font-size: 16px; color: #fff; }
+#cam .stamp { position: absolute; right: 40px; bottom: 36px; font-size: 16px; color: #fff; }
+#locker { display: none; background: repeating-linear-gradient(180deg, rgba(8,9,8,.96) 0 30px, transparent 30px 46px); }
+#locker.on { display: block; }
+#lockerDark { display: none; background: linear-gradient(180deg, #050505 0 26%, transparent 26% 64%, #050505 64%), linear-gradient(90deg, #050505 0 18%, transparent 18% 82%, #050505 82%); }
+#lockerDark.on { display: block; }
+@keyframes blink { 50% { opacity: 0; } }
+
+/* HUD */
+#hud > * { position: absolute; }
+#clock { left: 50%; top: 18px; transform: translateX(-50%); text-align: center; text-shadow: 0 0 10px #000; }
+#clock .loop { font-size: 12px; letter-spacing: .5em; color: var(--dim); }
+#clock .t { font-size: 40px; line-height: 1; }
+#clock .t.warn { color: var(--red); }
+#clock .sub { font-size: 12px; color: var(--dim); margin-top: 2px; }
+#obj { left: 26px; top: 22px; max-width: 380px; padding-left: 12px; border-left: 3px solid var(--red); text-shadow: 0 0 8px #000; }
+#obj b { display: block; font-size: 11px; letter-spacing: .3em; color: var(--red); }
+#team { right: 26px; top: 22px; background: rgba(10,10,12,.55); padding: 10px 14px; min-width: 190px; font-size: 14px; border: 1px solid rgba(255,255,255,.08); }
+#team .h { font-size: 10px; letter-spacing: .3em; color: var(--dim); margin-bottom: 4px; }
+#team .row { display: flex; justify-content: space-between; gap: 14px; line-height: 1.8; }
+#team .row .s { font-size: 12px; color: var(--dim); }
+#team .row.dead { opacity: .55; text-decoration: line-through; }
+#bars { left: 26px; bottom: 24px; font-size: 12px; color: var(--dim); }
+.bar { width: 180px; height: 5px; background: rgba(255,255,255,.12); margin: 3px 0 8px; }
+.bar > i { display: block; height: 100%; background: #ddd; }
+#prompt { left: 50%; bottom: 120px; transform: translateX(-50%); font-size: 16px; text-shadow: 0 0 8px #000; }
+.key { display: inline-block; min-width: 24px; padding: 0 6px; margin-right: 6px; border: 1px solid rgba(255,255,255,.6); border-radius: 4px; text-align: center; font-size: 13px; }
+#cross { left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px 0 0 -2px; border-radius: 50%; background: rgba(255,255,255,.55); }
+#toast { left: 50%; top: 110px; transform: translateX(-50%); text-align: center; font-size: 22px; letter-spacing: .08em; text-shadow: 0 0 14px #000; opacity: 0; transition: opacity .4s; white-space: nowrap; }
+#toast small { display: block; font-size: 14px; color: var(--dim); letter-spacing: 0; }
+#sub { left: 50%; bottom: 64px; transform: translateX(-50%); max-width: 70%; text-align: center; font-size: 18px; background: rgba(0,0,0,.55); padding: 4px 14px; opacity: 0; transition: opacity .4s; }
+#sync { left: 50%; top: 160px; transform: translateX(-50%); text-align: center; border: 1px solid var(--red); padding: 8px 18px; background: rgba(40,0,0,.45); }
+#sync .w { font-size: 11px; letter-spacing: .3em; color: var(--red); }
+#sync .n { font-size: 30px; line-height: 1.1; }
+#help { right: 26px; bottom: 22px; font-size: 12px; color: var(--dim); text-align: right; line-height: 1.9; }
+#deadBanner { left: 50%; top: 64%; transform: translateX(-50%); text-align: center; text-shadow: 0 0 10px #000; }
+#deadBanner b { display: block; font-size: 13px; letter-spacing: .5em; color: var(--red); }
+.tag { position: absolute; transform: translate(-50%, -100%); font-size: 13px; white-space: nowrap; text-shadow: 0 0 6px #000; }
+.tag.ghost { font-size: 11px; opacity: .6; }
+.tag.glitch { animation: gl .18s steps(2) infinite; }
+@keyframes gl { 0% { transform: translate(-52%, -100%); filter: hue-rotate(90deg); } 50% { transform: translate(-48%, -98%); } }
+
+/* 도면 */
+#map { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.6); }
+#map .paper { background: #d9d2bd; color: #2a2620; padding: 18px 20px 14px; box-shadow: 0 10px 50px #000; transform: rotate(-.6deg); }
+#map .paper h3 { margin: 0 0 8px; font-size: 14px; letter-spacing: .2em; }
+#map canvas { display: block; }
+#map .note { font-size: 12px; margin-top: 6px; color: #5a5040; }
+
+/* 전체 화면 */
+.screen { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(4,4,5,.92); pointer-events: auto; }
+.card { width: min(560px, calc(100vw - 32px)); }
+.card h1 { font-size: 64px; margin: 0; letter-spacing: -.02em; line-height: 1; font-weight: 800; }
+.card h1 span { color: var(--red); }
+.card .tagline { color: var(--dim); margin: 10px 0 26px; }
+.card input { width: 100%; font: inherit; font-size: 18px; padding: 12px 14px; background: #111; border: 1px solid #333; color: var(--ink); }
+.card button { font: inherit; font-size: 16px; padding: 12px 18px; background: var(--red); color: #fff; border: 0; cursor: pointer; margin-top: 12px; width: 100%; }
+.card button.ghost { background: transparent; border: 1px solid #444; color: var(--ink); }
+.card ul { list-style: none; padding: 0; margin: 14px 0; }
+.card li { padding: 8px 0; border-bottom: 1px solid #1d1d1f; display: flex; gap: 10px; align-items: center; }
+.card .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.card .keys { color: var(--dim); font-size: 13px; line-height: 2; margin-top: 18px; columns: 2; }
+.card .share { font-size: 13px; color: var(--dim); margin-top: 12px; }
+#pause .card { text-align: center; }
+#reset { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; flex-direction: column; background: #000; }
+#reset.on { display: flex; }
+#reset canvas { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .5; image-rendering: pixelated; }
+#reset .big { position: relative; font-size: 72px; letter-spacing: .3em; text-shadow: 3px 0 #f00, -3px 0 #0ff; animation: shake .1s infinite; }
+#reset .small { position: relative; color: var(--dim); margin-top: 10px; letter-spacing: .2em; }
+@keyframes shake { 0% { transform: translate(2px, -1px); } 50% { transform: translate(-3px, 2px); } }
+
+/* ---------- 모바일 ---------- */
+html.mobile, html.mobile body { touch-action: none; -webkit-touch-callout: none; overscroll-behavior: none; }
+#touch { position: fixed; inset: 0; z-index: 5; }
+#tLook { position: absolute; left: 40%; right: 0; top: 0; bottom: 0; }
+#tMove { position: absolute; left: 0; width: 40%; top: 25%; bottom: 0; }
+#tBase { position: absolute; width: 120px; height: 120px; margin: -60px 0 0 -60px; border-radius: 50%; border: 2px solid rgba(255,255,255,.18); background: rgba(255,255,255,.04); left: 110px; top: calc(100% - 110px); }
+#tBase.on { border-color: rgba(255,255,255,.4); }
+#tKnob { position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; margin: -26px 0 0 -26px; border-radius: 50%; background: rgba(255,255,255,.28); }
+#tBtns { position: absolute; right: calc(14px + env(safe-area-inset-right)); bottom: 14px; display: grid; grid-template-columns: repeat(3, auto); gap: 8px; align-items: end; justify-items: center; }
+#touch button { font: inherit; font-size: 13px; color: #eee; background: rgba(20,20,22,.55); border: 1px solid rgba(255,255,255,.25); border-radius: 50%; width: 58px; height: 58px; padding: 0; touch-action: none; -webkit-tap-highlight-color: transparent; }
+#touch button.sm { width: 52px; height: 52px; font-size: 11px; }
+#touch button.big { width: 76px; height: 76px; font-size: 20px; font-weight: 700; border-color: rgba(224,59,59,.8); }
+#touch button.on { background: rgba(255,255,255,.3); }
+#touch button.act { border-color: #9fd18f; color: #cfeec4; }
+#tBtns [data-b="sprint"] { grid-column: 2; } #tBtns [data-b="use"] { grid-column: 3; }
+#tFly { position: absolute; right: calc(110px + env(safe-area-inset-right)); top: 40%; display: flex; flex-direction: column; gap: 10px; }
+#rotate { display: none; }
+@media (orientation: portrait) { html.mobile #rotate { display: flex; position: fixed; inset: 0; z-index: 50; background: #050505; color: var(--ink); flex-direction: column; align-items: center; justify-content: center; gap: 12px; font-size: 18px; } html.mobile #rotate div { font-size: 48px; } }
+html.mobile #help, html.mobile #cross { display: none; }
+html.mobile #clock { top: 6px; } html.mobile #clock .t { font-size: 28px; } html.mobile #clock .sub { display: none; }
+html.mobile #obj { left: calc(12px + env(safe-area-inset-left)); top: 8px; max-width: 34%; font-size: 12px; }
+html.mobile #team { right: calc(10px + env(safe-area-inset-right)); top: 8px; min-width: 0; padding: 6px 10px; font-size: 12px; }
+html.mobile #team .row { line-height: 1.5; }
+html.mobile #bars { left: calc(12px + env(safe-area-inset-left)); bottom: auto; top: 92px; font-size: 10px; }
+html.mobile .bar { width: 110px; }
+html.mobile #prompt { bottom: 40%; font-size: 14px; }
+html.mobile #toast { top: 64px; font-size: 18px; }
+html.mobile #sub { bottom: 150px; font-size: 14px; max-width: 60%; }
+html.mobile #sync { top: 70px; padding: 4px 12px; } html.mobile #sync .n { font-size: 22px; }
+html.mobile #deadBanner { top: 30%; font-size: 13px; }
+html.mobile #deadBanner .key { display: none; }
+html.mobile #map canvas { width: min(86vw, calc((100vh - 70px) * 1.9)); height: auto; }
+html.mobile #map .paper h3 { font-size: 11px; margin-bottom: 4px; } html.mobile #map .note { font-size: 10px; margin-top: 2px; }
+html.mobile #map .paper { padding: 10px; }
+html.mobile #map { z-index: 6; }
+html.mobile .card .keys { display: none; }
+html.mobile .card h1 { font-size: 44px; }
+html.mobile .card .tagline { margin: 6px 0 14px; font-size: 13px; }
+html.mobile .screen { overflow-y: auto; align-items: flex-start; padding-top: 16px; }
+html.mobile #cam .rec, html.mobile #cam .batt { top: 60px; }
+.mhint { display: none; color: var(--dim); font-size: 12px; margin-top: 12px; }
+html.mobile .mhint { display: block; }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div class="layer" id="vignette"></div>
+<canvas class="layer" id="grain" width="320" height="180"></canvas>
+<div class="layer" id="lockerDark"></div>
+<div class="layer" id="locker"></div>
+<div class="layer" id="cam"><div class="frame"></div><div class="rec mono">REC</div><div class="batt mono" id="camBatt">▮▮▮▮ 100%</div><div class="stamp mono" id="camStamp">LOOP 1 · 00:00</div></div>
+<canvas class="layer" id="static" width="160" height="90"></canvas>
+<div class="layer" id="hurt"></div>
+<div class="layer" id="flash"></div>
+
+<div class="layer" id="hud">
+  <div id="clock"><div class="loop mono" id="loopNo">LOOP 1</div><div class="t mono" id="clockT">00:00</div><div class="sub mono" id="clockSub">/ 07:00</div></div>
+  <div id="obj"><b>OBJECTIVE</b><span id="objT">길을 익혀라</span></div>
+  <div id="team"><div class="h">TEAM</div><div id="teamRows"></div></div>
+  <div id="bars">
+    <div>체력</div><div class="bar"><i id="stam" style="width:100%"></i></div>
+    <div>캠코더 배터리</div><div class="bar"><i id="batt" style="width:100%;background:#9fd18f"></i></div>
+  </div>
+  <div id="cross"></div>
+  <div id="prompt"></div>
+  <div id="toast"></div>
+  <div id="sub"></div>
+  <div id="sync" class="hidden"><div class="w">동시 작동 창</div><div class="n mono" id="syncN">00:20</div><div class="mono dim" id="syncL" style="font-size:13px">A ○ · B ○</div></div>
+  <div id="deadBanner" class="hidden"><b>잔류자</b>괴물은 보이지 않는다. 팀원을 지켜보고 <span class="key">E</span>로 벽에 손자국을 남겨라.</div>
+  <div id="help" class="mono">WASD 이동 · Shift 달리기 · C 웅크리기<br>F 손전등 · 우클릭/Q 캠코더 · E 상호작용 · M 도면</div>
+  <div id="tags"></div>
+</div>
+
+<div id="map" class="hidden"><div class="paper"><h3>백야병원 3층 — 비상 대피 도면</h3><canvas id="mapC" width="800" height="420"></canvas><div class="note">※ 이 도면에는 현재 위치(▲)만 표시된다. 나머지는 기억해라.</div></div></div>
+
+<div id="reset"><canvas id="resetC" width="160" height="90"></canvas><div class="big mono" id="resetBig">◀◀ LOOP 2</div><div class="small" id="resetSmall">처음으로 돌아왔다</div></div>
+
+<div class="screen" id="lobby">
+  <div class="card">
+    <h1>7<span>분</span></h1>
+    <div class="tagline">백야병원 3층. 7분마다 처음으로 돌아온다. 기억은 머릿속에만 남고, 괴물은 당신들의 동선을 배운다.</div>
+    <div id="joinBox">
+      <input id="name" maxlength="12" placeholder="이름" autocomplete="off">
+      <button id="joinBtn">입장</button>
+    </div>
+    <div id="roomBox" class="hidden">
+      <div class="dim" style="font-size:12px;letter-spacing:.3em">대기실</div>
+      <ul id="roomList"></ul>
+      <button id="startBtn">시작</button>
+      <div class="share">친구에게 보낼 주소: <b class="mono" id="shareUrl" style="user-select:all"></b></div>
+    </div>
+    <div class="mhint">왼쪽 아래를 끌어 이동(끝까지 밀면 달리기) · 오른쪽을 끌어 둘러보기 · E로 숨기/레버 · 폰은 가로로</div>
+    <div class="keys">
+      <div><span class="key">WASD</span>이동</div><div><span class="key">Shift</span>달리기 (소리 큼)</div>
+      <div><span class="key">C</span>웅크리기 (조용)</div><div><span class="key">F</span>손전등</div>
+      <div><span class="key">E</span>숨기 · 레버</div><div><span class="key">우클릭</span>캠코더 (야간 / 진짜 확인)</div>
+      <div><span class="key">M</span>병원 도면</div><div><span class="key">ESC</span>마우스 풀기</div>
+    </div>
+  </div>
+</div>
+<div class="screen hidden" id="pause"><div class="card"><h1 style="font-size:36px">클릭해서 계속</h1><div class="tagline">게임은 멈추지 않는다.</div></div></div>
+<div class="screen hidden" id="won"><div class="card"><h1 style="font-size:46px">탈출</h1><div class="tagline" id="wonT"></div><button id="againBtn">처음부터 (LOOP 1)</button></div></div>
+
+<script type="module" src="/game.js"></script>
+</body>
+</html>

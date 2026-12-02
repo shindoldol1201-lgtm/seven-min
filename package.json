@@ -1,0 +1,19 @@
+{
+  "name": "seven-minutes",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "〈7분〉 멀티플레이 공포 프로토타입 — 백야병원",
+  "scripts": {
+    "start": "node server.js",
+    "fast": "LOOP=120 node server.js",
+    "online": "node -e \"process.env.ONLINE=1;import('./server.js')\""
+  },
+  "dependencies": {
+    "three": "0.160.0",
+    "ws": "8.18.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

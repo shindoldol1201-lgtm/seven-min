@@ -1,0 +1,508 @@
+// 〈7분〉 멀티플레이 프로토타입 서버 — 정적 파일 + WebSocket, 20Hz 서버 틱
+// 실행: npm start            (루프 7분)
+//       LOOP=120 npm start   (루프 2분, 이벤트 시각도 비례 축소 — 테스트용)
+//       DEV=1 npm start      (클라이언트 디버그 키 허용: ] 키로 30초 건너뛰기)
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { WebSocketServer } from 'ws';
+import { spawn } from 'node:child_process';
+import { MAP, W, H, CELL, BASE_LOOP, EVENTS, tile, cellOf, center, find, solid, burning, slide, lineOfSight, COLORS } from './shared/map.js';
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const PORT = +process.env.PORT || 3000;
+const LOOP = +process.env.LOOP || BASE_LOOP;
+const DEV = !!process.env.DEV;
+const K = LOOP / BASE_LOOP;
+const T = Object.fromEntries(Object.entries(EVENTS).map(([k, v]) => [k, v * K]));
+const TICK = 1 / 20;
+
+// ---------------- 정적 파일 ----------------
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.png': 'image/png', '.json': 'application/json' };
+const ROUTES = [
+  ['/shared/', path.join(ROOT, 'shared')],
+  ['/lib/', path.join(ROOT, 'node_modules/three/build')],
+  ['/', path.join(ROOT, 'public')],
+];
+const server = http.createServer((req, res) => {
+  let url = decodeURIComponent(req.url.split('?')[0]);
+  if (url === '/') url = '/index.html';
+  for (const [prefix, dir] of ROUTES) {
+    if (!url.startsWith(prefix)) continue;
+    const file = path.normalize(path.join(dir, url.slice(prefix.length)));
+    if (!file.startsWith(dir)) break;
+    fs.readFile(file, (err, data) => {
+      if (err) { res.writeHead(404); res.end('not found'); return; }
+      res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] ?? 'application/octet-stream', 'Cache-Control': 'no-cache' });
+      res.end(data);
+    });
+    return;
+  }
+  res.writeHead(404); res.end('not found');
+});
+
+// ---------------- 상태 ----------------
+const players = new Map(); // id → player
+let nextId = 1;
+const learn = { heat: new Float32Array(W * H), lockerUse: new Map(), tracks: [] }; // tracks[loop] = { pid: {name,color,pts} }
+const G = {
+  phase: 'lobby', loop: 1, t: 0, st: {}, levers: {}, synced: false, fired: new Set(),
+  hands: [], resetAt: 0, curTracks: {}, curHeat: new Float32Array(W * H), curLockers: new Map(), recT: 0, msg: null,
+};
+let mon, mim;
+
+const SPAWNS = find('S').map(([x, y]) => [center(x), center(y)]);
+const MSPAWN = find('M')[0];
+const LEVERS = { A: find('A')[0], B: find('B')[0] };
+const FLOOR = []; for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (!solid(x, y, {}) && tile(x, y) !== 'C' && tile(x, y) !== 'F' && tile(x, y) !== 'E') FLOOR.push([x, y]);
+const ROOM_SPOTS = FLOOR.filter(([x, y]) => (x + y * 3) % 7 === 0);
+
+const rnd = (a = 0, b = 1) => a + Math.random() * (b - a);
+const pick = a => a[Math.floor(Math.random() * a.length)];
+const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+const angDiff = (a, b) => { let d = a - b; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; return Math.abs(d); };
+
+function send(p, m) { if (p.ws.readyState === 1) p.ws.send(JSON.stringify(m)); }
+function broadcast(m) { const s = JSON.stringify(m); for (const p of players.values()) if (p.ws.readyState === 1) p.ws.send(s); }
+const inside = p => p.alive && !p.escaped;
+
+// ---------------- 길찾기 ----------------
+function walkable(x, y) { return !solid(x, y, G.st) && !burning(x, y, G.st) && tile(x, y) !== 'E'; }
+function bfs(sx, sy, tx, ty) {
+  if (sx === tx && sy === ty) return [[tx, ty]];
+  const prev = new Int32Array(W * H).fill(-1), q = [sy * W + sx]; prev[q[0]] = q[0];
+  while (q.length) {
+    const c = q.shift(), x = c % W, y = (c / W) | 0;
+    if (x === tx && y === ty) break;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = x + dx, ny = y + dy, n = ny * W + nx;
+      if (nx < 0 || ny < 0 || nx >= W || ny >= H || prev[n] !== -1 || !walkable(nx, ny)) continue;
+      prev[n] = c; q.push(n);
+    }
+  }
+  const end = ty * W + tx; if (prev[end] === -1) return null;
+  const out = []; for (let c = end; c !== sy * W + sx; c = prev[c]) out.push([c % W, (c / W) | 0]);
+  return out.reverse();
+}
+// 막힌 칸이면 가장 가까운 걸을 수 있는 칸
+function nearestWalkable(x, y) {
+  if (walkable(x, y)) return [x, y];
+  for (let r = 1; r < 4; r++) for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) if (walkable(x + dx, y + dy)) return [x + dx, y + dy];
+  return [x, y];
+}
+
+// ---------------- 괴물 ----------------
+function newMonster() {
+  return { x: center(MSPAWN[0]), z: center(MSPAWN[1]), ry: Math.PI, state: 'sleep', goal: null, path: null, repath: 0,
+    moving: false, wait: 0, target: null, lastKnown: null, searchT: 0, ambushUntil: 0, checkLocker: null, roar: 0 };
+}
+const monSpeed = s => ({ patrol: 1.9, investigate: 2.9, search: 2.2, chase: Math.min(5.0, 4.3 + 0.12 * (G.loop - 1)), locker: 3.2 })[s] ?? 0;
+
+function setGoal(m, x, y) {
+  const [gx, gy] = nearestWalkable(x, y);
+  if (!m.goal || m.goal[0] !== gx || m.goal[1] !== gy) { m.goal = [gx, gy]; m.path = null; }
+}
+
+function choosePatrol(m) {
+  // 루프 3+: 사물함 검사 / 매복
+  if (G.loop >= 3) {
+    const lockers = [...learn.lockerUse.keys()];
+    if (lockers.length && Math.random() < 0.4) {
+      const [lx, ly] = pick(lockers).split(',').map(Number);
+      m.checkLocker = [lx, ly];
+      const adj = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dy]) => [lx + dx, ly + dy]).find(([x, y]) => walkable(x, y));
+      if (adj) { setGoal(m, adj[0], adj[1]); m.state = 'locker'; return; }
+    }
+    const prev = learn.tracks[G.loop - 1];
+    if (prev && Math.random() < 0.5) {
+      const cnt = new Map();
+      for (const tr of Object.values(prev)) for (const [t, x, z] of tr.pts) if (t > G.t + 8 * K && t < G.t + 28 * K) {
+        const k = cellOf(x) + ',' + cellOf(z); cnt.set(k, (cnt.get(k) ?? 0) + 1);
+      }
+      if (cnt.size) {
+        const best = [...cnt.entries()].sort((a, b) => b[1] - a[1])[0][0].split(',').map(Number);
+        setGoal(m, best[0], best[1]); m.state = 'ambush'; m.ambushUntil = G.t + 30 * K; return;
+      }
+    }
+  }
+  // 루프 2+: 지난 루프들에서 사람들이 오래 머문 곳으로
+  if (G.loop >= 2 && Math.random() < 0.7) {
+    let sum = 0; for (const v of learn.heat) sum += v;
+    if (sum > 0) {
+      let r = Math.random() * sum;
+      for (let i = 0; i < learn.heat.length; i++) { r -= learn.heat[i]; if (r <= 0) { setGoal(m, i % W, (i / W) | 0); m.state = 'patrol'; return; } }
+    }
+  }
+  const [x, y] = pick(ROOM_SPOTS); setGoal(m, x, y); m.state = 'patrol';
+}
+
+function moveAlong(m, speed, dt, direct) {
+  m.moving = false;
+  if (speed <= 0) return true;
+  let tx, tz;
+  if (direct) { tx = direct.x; tz = direct.z; }
+  else {
+    if (!m.goal) return true;
+    m.repath -= dt;
+    if (!m.path || m.repath <= 0) { m.path = bfs(cellOf(m.x), cellOf(m.z), m.goal[0], m.goal[1]); m.repath = 0.5; }
+    if (!m.path) { m.goal = null; return true; }
+    while (m.path.length && Math.hypot(center(m.path[0][0]) - m.x, center(m.path[0][1]) - m.z) < 0.25) m.path.shift();
+    if (!m.path.length) return true;
+    // 다음 칸 너머까지 보이면 지름길
+    let i = Math.min(2, m.path.length - 1);
+    while (i > 0 && !lineOfSight(m.x, m.z, center(m.path[i][0]), center(m.path[i][1]), G.st)) i--;
+    tx = center(m.path[i][0]); tz = center(m.path[i][1]);
+  }
+  const dx = tx - m.x, dz = tz - m.z, d = Math.hypot(dx, dz);
+  if (d < 0.05) return true;
+  const step = Math.min(d, speed * dt);
+  const [nx, nz] = slide(m.x, m.z, dx / d * step, dz / d * step, 0.3, G.st);
+  m.moving = Math.hypot(nx - m.x, nz - m.z) > 0.001;
+  m.x = nx; m.z = nz;
+  const want = Math.atan2(dx, dz); let dr = want - m.ry; while (dr > Math.PI) dr -= 2 * Math.PI; while (dr < -Math.PI) dr += 2 * Math.PI;
+  m.ry += dr * Math.min(1, dt * 8);
+  return false;
+}
+
+function perceive(m) {
+  let seen = null, sd = 1e9, heard = null, hd = 1e9;
+  for (const p of players.values()) {
+    if (!inside(p)) continue;
+    const d = dist(m, p);
+    if (p.hidden) continue;
+    const range = (p.flash ? 17 : 10) * (p.crouch ? 0.65 : 1);
+    const ang = angDiff(Math.atan2(p.x - m.x, p.z - m.z), m.ry);
+    if (d < range && (ang < 1.1 || d < 3.5 || m.state === 'chase') && lineOfSight(m.x, m.z, p.x, p.z, G.st)) { if (d < sd) { sd = d; seen = p; } }
+    const nr = [0, 6, 15][p.noise ?? 0];
+    if (d < nr && d < hd) { hd = d; heard = { x: p.x, z: p.z }; }
+  }
+  return { seen, heard };
+}
+
+function killPlayer(p, by) {
+  if (!p.alive) return;
+  p.alive = false; p.hidden = null; p.deathT = G.t;
+  broadcast({ t: 'kill', id: p.id, by, x: p.x, z: p.z });
+}
+
+function updateMonster(dt) {
+  const m = mon;
+  if (G.t < T.monsterWake) { m.state = 'sleep'; m.moving = false; return; }
+  if (m.state === 'sleep') { m.state = 'wake'; m.wait = 1.6; broadcast({ t: 'event', e: 'wake' }); }
+  if (m.wait > 0) { m.wait -= dt; m.moving = false; return; }
+
+  const { seen, heard } = perceive(m);
+  if (seen) {
+    if (m.state !== 'chase' || m.target !== seen.id) broadcast({ t: 'chase', id: seen.id });
+    m.state = 'chase'; m.target = seen.id; m.lastKnown = { x: seen.x, z: seen.z }; m.searchT = 0;
+  } else if (G.noiseEvent) { m.state = 'investigate'; setGoal(m, cellOf(G.noiseEvent.x), cellOf(G.noiseEvent.z)); }
+  else if (heard && m.state !== 'chase' && m.state !== 'locker') { m.state = 'investigate'; setGoal(m, cellOf(heard.x), cellOf(heard.z)); }
+  G.noiseEvent = null;
+
+  switch (m.state) {
+    case 'wake': case 'idle': choosePatrol(m); break;
+    case 'chase': {
+      const p = players.get(m.target);
+      // 숨는 걸 봤다면 그 사물함으로
+      if (p && p.hidden && p.seenHiding) { m.state = 'locker'; m.checkLocker = p.hidden; const [lx, ly] = p.hidden; const adj = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dy]) => [lx + dx, ly + dy]).find(([x, y]) => walkable(x, y)) ?? [lx, ly + 1]; setGoal(m, adj[0], adj[1]); break; }
+      const tgt = seen && seen.id === m.target ? seen : m.lastKnown;
+      const direct = seen ? { x: seen.x, z: seen.z } : null;
+      if (!direct) setGoal(m, cellOf(tgt.x), cellOf(tgt.z));
+      const arrived = moveAlong(m, monSpeed('chase'), dt, direct);
+      if (!seen && arrived) { m.state = 'search'; m.searchT = 6; setGoal(m, cellOf(m.x) + Math.round(rnd(-3, 3)), cellOf(m.z) + Math.round(rnd(-3, 3))); }
+      break;
+    }
+    case 'search': {
+      m.searchT -= dt;
+      if (moveAlong(m, monSpeed('search'), dt)) setGoal(m, cellOf(m.x) + Math.round(rnd(-3, 3)), cellOf(m.z) + Math.round(rnd(-3, 3)));
+      if (m.searchT <= 0) choosePatrol(m);
+      break;
+    }
+    case 'investigate': if (moveAlong(m, monSpeed('investigate'), dt)) { m.state = 'search'; m.searchT = 4; } break;
+    case 'patrol': if (moveAlong(m, monSpeed('patrol'), dt)) { m.wait = rnd(0.5, 2); m.state = 'idle'; } break;
+    case 'locker': {
+      if (moveAlong(m, monSpeed('locker'), dt)) {
+        // 사물함 열기
+        const k = m.checkLocker.join(',');
+        const victim = [...players.values()].find(p => p.hidden && p.hidden.join(',') === k && p.alive);
+        broadcast({ t: 'locker', x: m.checkLocker[0], y: m.checkLocker[1], hit: !!victim });
+        if (victim) { killPlayer(victim, 'locker'); m.wait = 3; }
+        else m.wait = 1.2;
+        m.state = 'idle'; m.checkLocker = null;
+      }
+      break;
+    }
+    case 'ambush': {
+      const arrived = moveAlong(m, monSpeed('patrol') * 1.3, dt);
+      if (arrived) m.moving = false;
+      if (G.t > m.ambushUntil) m.state = 'idle';
+      break;
+    }
+  }
+  // 접촉 = 사망
+  for (const p of players.values()) {
+    if (!inside(p) || p.hidden) continue;
+    if (dist(m, p) < 1.05) { killPlayer(p, 'monster'); m.wait = 2.5; m.state = 'idle'; m.target = null; }
+  }
+}
+
+// ---------------- 복제체 (루프 4+) ----------------
+function trackPos(pts, t) {
+  if (!pts.length) return null;
+  if (t <= pts[0][0]) return pts[0];
+  for (let i = 1; i < pts.length; i++) if (pts[i][0] >= t) {
+    const a = pts[i - 1], b = pts[i], f = (t - a[0]) / Math.max(1e-6, b[0] - a[0]);
+    return [t, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f, b[3]];
+  }
+  return pts[pts.length - 1];
+}
+function spawnMimic() {
+  const src = learn.tracks[G.loop - 2];
+  if (!src) return null;
+  const cands = Object.entries(src).filter(([pid, tr]) => players.has(+pid) && tr.pts.length > 10);
+  if (!cands.length) return null;
+  const [pid, tr] = pick(cands); const p = players.get(+pid);
+  return { pid: +pid, name: p.name, color: p.color, pts: tr.pts, x: tr.pts[0][1], z: tr.pts[0][2], ry: 0, mode: 'walk', huntT: 0, gone: false, moving: false };
+}
+function updateMimic(dt) {
+  const m = mim; if (!m || m.gone) return;
+  if (m.mode === 'walk') {
+    const p = trackPos(m.pts, G.t); if (!p) return;
+    m.moving = Math.hypot(p[1] - m.x, p[2] - m.z) > 0.01; if (m.moving) m.ry = Math.atan2(p[1] - m.x, p[2] - m.z);
+    if (!walkable(cellOf(p[1]), cellOf(p[2]))) { m.moving = false; } else { m.x = p[1]; m.z = p[2]; }
+    for (const q of players.values()) if (inside(q) && !q.hidden && dist(m, q) < 2.6 && lineOfSight(m.x, m.z, q.x, q.z, G.st)) { m.mode = 'hunt'; m.huntT = 7; broadcast({ t: 'event', e: 'mimic' }); break; }
+  } else {
+    m.huntT -= dt;
+    let best = null, bd = 1e9; for (const q of players.values()) if (inside(q) && !q.hidden) { const d = dist(m, q); if (d < bd) { bd = d; best = q; } }
+    if (best) {
+      const dx = best.x - m.x, dz = best.z - m.z, d = Math.hypot(dx, dz);
+      [m.x, m.z] = slide(m.x, m.z, dx / d * 4.1 * dt, dz / d * 4.1 * dt, 0.3, G.st); m.ry = Math.atan2(dx, dz); m.moving = true;
+      if (d < 1.0) { killPlayer(best, 'mimic'); m.gone = true; }
+    }
+    if (m.huntT <= 0) m.gone = true;
+  }
+}
+
+// ---------------- 루프 ----------------
+function spawnPlayers() {
+  let i = 0;
+  for (const p of players.values()) {
+    const [x, z] = SPAWNS[i++ % SPAWNS.length];
+    Object.assign(p, { x, z, ry: Math.PI / 2, alive: true, escaped: false, hidden: null, seenHiding: false, burn: 0, noise: 0, hands: 0 });
+  }
+}
+function startLoop(fresh) {
+  if (fresh) { G.loop = 1; learn.heat.fill(0); learn.lockerUse.clear(); learn.tracks = []; }
+  G.t = 0; G.st = {}; G.levers = {}; G.synced = false; G.fired = new Set(); G.hands = []; G.resetAt = 0;
+  G.curTracks = {}; G.curHeat.fill(0); G.curLockers = new Map(); G.recT = 0; G.noiseEvent = null;
+  G.phase = 'run';
+  mon = newMonster(); mim = null;
+  spawnPlayers();
+  const ghosts = learn.tracks[G.loop - 1] ?? null;
+  broadcast({ t: 'loop', loop: G.loop, len: LOOP, T, ghosts, spawns: Object.fromEntries([...players.values()].map(p => [p.id, [p.x, p.z, p.ry]])) });
+}
+function endLoop() {
+  learn.tracks[G.loop] = G.curTracks;
+  for (let i = 0; i < learn.heat.length; i++) learn.heat[i] = learn.heat[i] * 0.6 + G.curHeat[i];
+  for (const [k, v] of G.curLockers) learn.lockerUse.set(k, (learn.lockerUse.get(k) ?? 0) + v);
+  G.loop++;
+  startLoop(false);
+}
+
+function fireEvent(name) {
+  if (G.fired.has(name)) return; G.fired.add(name);
+  switch (name) {
+    case 'fire': G.st.fire = true; break;
+    case 'collapse':
+      G.st.collapsed = true;
+      for (const p of players.values()) if (inside(p) && tile(cellOf(p.x), cellOf(p.z)) === 'C') killPlayer(p, 'collapse');
+      break;
+    case 'sprinkler': G.st.sprinkled = true; break;
+    case 'exitOpen':
+      if (G.synced) G.st.exitOpen = true;
+      broadcast({ t: 'event', e: G.synced ? 'exitOpen' : 'exitFail' });
+      return;
+  }
+  broadcast({ t: 'event', e: name });
+}
+
+function pullLever(p, which) {
+  const [lx, ly] = LEVERS[which];
+  if (!inside(p) || Math.hypot(center(lx) - p.x, center(ly) - p.z) > 2.4) return;
+  if (G.levers[which] != null) return;
+  const inWindow = G.t >= T.syncOpen && G.t <= T.syncClose;
+  G.noiseEvent = { x: center(lx), z: center(ly) };
+  if (!inWindow) { broadcast({ t: 'lever', which, ok: false, by: p.id, early: G.t < T.syncOpen }); return; }
+  G.levers[which] = G.t;
+  const need = [...players.values()].filter(q => q.alive).length >= 2 ? ['A', 'B'] : [which];
+  if (need.every(k => G.levers[k] != null)) G.synced = true;
+  broadcast({ t: 'lever', which, ok: true, by: p.id, synced: G.synced });
+}
+
+function tick() {
+  if (G.phase !== 'run') return;
+  if (G.paused) { snapshot(); return; }
+  G.t += TICK;
+  for (const [name, at] of Object.entries(T)) if (G.t >= at && ['fire', 'collapse', 'sprinkler', 'exitOpen', 'elevator', 'broadcast'].includes(name)) fireEvent(name);
+  // 동시 작동 창이 닫혔는데 실패 → 레버 원위치
+  if (G.t > T.syncClose && !G.synced && Object.keys(G.levers).length && !G.fired.has('syncFail')) { G.fired.add('syncFail'); G.levers = {}; broadcast({ t: 'event', e: 'syncFail' }); }
+
+  for (const p of players.values()) {
+    if (!inside(p)) continue;
+    // 화재
+    if (burning(cellOf(p.x), cellOf(p.z), G.st)) { p.burn += TICK; if (p.burn > 0.7) killPlayer(p, 'fire'); } else p.burn = Math.max(0, p.burn - TICK);
+    // 탈출
+    if (G.st.exitOpen && tile(cellOf(p.x), cellOf(p.z)) === 'E') { p.escaped = true; broadcast({ t: 'escaped', id: p.id }); }
+    // 학습 데이터
+    if (p.alive) G.curHeat[cellOf(p.z) * W + cellOf(p.x)] += TICK;
+  }
+  G.recT -= TICK;
+  if (G.recT <= 0) {
+    G.recT = 0.2;
+    for (const p of players.values()) if (inside(p)) {
+      const tr = G.curTracks[p.id] ??= { name: p.name, color: p.color, pts: [] };
+      tr.pts.push([+G.t.toFixed(2), +p.x.toFixed(2), +p.z.toFixed(2), +p.ry.toFixed(2), p.crouch ? 1 : 0, p.hidden ? 1 : 0]);
+    }
+  }
+  if (G.loop >= 4 && !mim && G.t >= T.monsterWake + 5 * K) mim = spawnMimic() ?? { gone: true };
+  updateMonster(TICK);
+  updateMimic(TICK);
+
+  // 종료 판정
+  const all = [...players.values()];
+  if (all.length && !all.some(inside)) {
+    if (all.some(p => p.escaped)) { G.phase = 'won'; broadcast({ t: 'won', loop: G.loop, time: G.t, escaped: all.filter(p => p.escaped).map(p => p.id) }); return; }
+    if (!G.resetAt) G.resetAt = G.t + 3;
+  }
+  if (G.t >= LOOP || (G.resetAt && G.t >= G.resetAt)) { endLoop(); return; }
+
+  snapshot();
+}
+
+function snapshot() {
+  broadcast({
+    t: 's', time: +G.t.toFixed(2), loop: G.loop, st: G.st, levers: G.levers, synced: G.synced,
+    players: [...players.values()].map(p => ({ id: p.id, x: +p.x.toFixed(2), z: +p.z.toFixed(2), ry: +p.ry.toFixed(2), cr: p.crouch ? 1 : 0, fl: p.flash ? 1 : 0, al: p.alive ? 1 : 0, es: p.escaped ? 1 : 0, hd: p.hidden, cm: p.cam ? 1 : 0 })),
+    mon: { x: +mon.x.toFixed(2), z: +mon.z.toFixed(2), ry: +mon.ry.toFixed(2), s: mon.state, mv: mon.moving ? 1 : 0, sp: +monSpeed(mon.state).toFixed(1) },
+    mim: mim && !mim.gone ? { x: +mim.x.toFixed(2), z: +mim.z.toFixed(2), ry: +mim.ry.toFixed(2), pid: mim.pid, name: mim.name, color: mim.color, mode: mim.mode, mv: mim.moving ? 1 : 0 } : null,
+  });
+}
+
+function lobbyState() {
+  broadcast({ t: 'lobby', phase: G.phase, loop: G.loop, len: LOOP, players: [...players.values()].map(p => ({ id: p.id, name: p.name, color: p.color })) });
+}
+
+// ---------------- 접속 ----------------
+const wss = new WebSocketServer({ server });
+wss.on('connection', ws => {
+  const p = { id: nextId++, ws, name: '?', color: COLORS[0], x: SPAWNS[0][0], z: SPAWNS[0][1], ry: 0, alive: false, escaped: false, hidden: null, joined: false };
+  ws.on('message', raw => {
+    let m; try { m = JSON.parse(raw); } catch { return; }
+    if (m.t === 'join' && !p.joined) {
+      p.joined = true;
+      p.name = String(m.name ?? '').trim().slice(0, 12) || `환자${p.id}`;
+      const used = new Set([...players.values()].map(q => q.color));
+      p.color = COLORS.find(c => !used.has(c)) ?? COLORS[p.id % COLORS.length];
+      players.set(p.id, p);
+      send(p, { t: 'welcome', id: p.id, color: p.color, dev: DEV, len: LOOP, T, lan: lanIPs().map(ip => `${ip}:${PORT}`), online: onlineURL });
+      if (G.phase === 'run') {
+        const [x, z] = SPAWNS[p.id % SPAWNS.length]; Object.assign(p, { x, z, ry: Math.PI / 2, alive: true, escaped: false, hidden: null, burn: 0, hands: 0 });
+        send(p, { t: 'loop', loop: G.loop, len: LOOP, T, ghosts: learn.tracks[G.loop - 1] ?? null, spawns: { [p.id]: [x, z, p.ry] }, late: true });
+        for (const h of G.hands) send(p, { t: 'hand', ...h });
+      }
+      lobbyState();
+      return;
+    }
+    if (!p.joined) return;
+    switch (m.t) {
+      case 'start': if (G.phase !== 'run') startLoop(true); lobbyState(); break;
+      case 'p':
+        if (p.hidden && p.alive) break;
+        if ([m.x, m.z, m.ry].every(Number.isFinite)) { p.x = m.x; p.z = m.z; p.ry = m.ry; }
+        p.crouch = !!m.cr; p.flash = !!m.fl; p.noise = Math.max(0, Math.min(2, m.n | 0)); p.cam = !!m.cm;
+        break;
+      case 'hide': {
+        if (!inside(p) || p.hidden) break;
+        const [lx, ly] = [m.x | 0, m.y | 0];
+        if (tile(lx, ly) !== 'L' || Math.hypot(center(lx) - p.x, center(ly) - p.z) > 2.3) break;
+        if ([...players.values()].some(q => q.hidden && q.hidden[0] === lx && q.hidden[1] === ly)) { send(p, { t: 'toast', msg: '이미 누가 들어가 있다.' }); break; }
+        p.hidden = [lx, ly];
+        // 괴물이 보고 있었다면 들킨다
+        p.seenHiding = G.t >= T.monsterWake && dist(mon, p) < 8 && lineOfSight(mon.x, mon.z, p.x, p.z, G.st) && (mon.state === 'chase' || angDiff(Math.atan2(p.x - mon.x, p.z - mon.z), mon.ry) < 1.1);
+        const k = lx + ',' + ly; G.curLockers.set(k, (G.curLockers.get(k) ?? 0) + 1);
+        broadcast({ t: 'hid', id: p.id, x: lx, y: ly });
+        break;
+      }
+      case 'unhide':
+        if (!p.hidden) break;
+        { const [lx, ly] = p.hidden; p.hidden = null; p.seenHiding = false;
+          const out = [[0, 1], [0, -1], [1, 0], [-1, 0]].map(([dx, dy]) => [lx + dx, ly + dy]).find(([x, y]) => !solid(x, y, G.st)) ?? [lx, ly + 1];
+          p.x = center(out[0]); p.z = center(out[1]); p.ry = Math.atan2(p.x - center(lx), p.z - center(ly));
+          send(p, { t: 'tp', x: p.x, z: p.z, ry: p.ry }); broadcast({ t: 'unhid', id: p.id }); }
+        break;
+      case 'lever': if (m.which === 'A' || m.which === 'B') pullLever(p, m.which); break;
+      case 'hand':
+        if (p.alive || p.hands >= 8 || G.phase !== 'run') break;
+        if (![m.x, m.y, m.z, m.nx, m.nz].every(Number.isFinite)) break;
+        p.hands++; { const h = { x: m.x, y: m.y, z: m.z, nx: m.nx, nz: m.nz, by: p.id }; G.hands.push(h); broadcast({ t: 'hand', ...h }); }
+        break;
+      case 'dev':
+        if (!DEV || G.phase !== 'run') break;
+        if (m.skip) G.t = Math.min(LOOP - 0.5, G.t + m.skip);
+        if (m.loop) endLoop();
+        if (m.pause !== undefined) G.paused = !!m.pause;
+        if (Array.isArray(m.mon)) { mon.x = +m.mon[0]; mon.z = +m.mon[1]; mon.ry = +m.mon[2]; mon.state = 'idle'; mon.wait = +(m.mon[3] ?? 0); }
+        break;
+    }
+  });
+  ws.on('close', () => { players.delete(p.id); if (!players.size) G.phase = 'lobby'; lobbyState(); });
+});
+
+function lanIPs() { return Object.values(os.networkInterfaces()).flat().filter(i => i && i.family === 'IPv4' && !i.internal).map(i => i.address); }
+setInterval(tick, TICK * 1000);
+// 연결 유지: 끊긴 연결 정리 + 호스팅 업체의 유휴 연결 차단 방지
+setInterval(() => { for (const ws of wss.clients) { if (ws.alive === false) { ws.terminate(); continue; } ws.alive = false; ws.ping(); } }, 25000);
+wss.on('connection', ws => { ws.alive = true; ws.on('pong', () => { ws.alive = true; }); });
+server.listen(PORT, '0.0.0.0', () => {
+  const ips = lanIPs();
+  console.log(`\n  〈7분〉 백야병원 서버 — 루프 ${LOOP}초${DEV ? ' · DEV' : ''}`);
+  console.log(`  이 컴퓨터:   http://localhost:${PORT}`);
+  for (const ip of ips) console.log(`  같은 와이파이: http://${ip}:${PORT}`);
+  console.log('');
+  if (process.env.ONLINE) startTunnel().catch(e => console.log(`\n  [온라인 링크 실패] ${e.message}\n  같은 와이파이 주소로는 계속 접속할 수 있다.\n`));
+});
+
+// ---------------- 인터넷 링크 (Cloudflare 무료 터널) ----------------
+let onlineURL = null;
+async function startTunnel() {
+  const win = process.platform === 'win32';
+  const local = path.join(ROOT, win ? 'cloudflared.exe' : 'cloudflared');
+  let bin = fs.existsSync(local) ? local : null;
+  if (!bin) {
+    const asset = win ? 'cloudflared-windows-amd64.exe' : process.platform === 'linux' ? 'cloudflared-linux-amd64' : null;
+    if (!asset) throw new Error('이 운영체제는 자동 설치를 지원하지 않는다. cloudflared를 직접 설치해라.');
+    console.log('  온라인 링크용 프로그램(cloudflared)을 처음 한 번 내려받는 중... (약 50MB)');
+    const res = await fetch(`https://github.com/cloudflare/cloudflared/releases/latest/download/${asset}`);
+    if (!res.ok) throw new Error(`다운로드 실패 (${res.status})`);
+    fs.writeFileSync(local + '.part', Buffer.from(await res.arrayBuffer()));
+    fs.renameSync(local + '.part', local);
+    if (!win) fs.chmodSync(local, 0o755);
+    bin = local;
+  }
+  console.log('  온라인 링크를 만드는 중...');
+  const cf = spawn(bin, ['tunnel', '--no-autoupdate', '--url', `http://localhost:${PORT}`], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const onData = d => {
+    const m = String(d).match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/);
+    if (m && !onlineURL) {
+      onlineURL = m[0];
+      const line = '='.repeat(62);
+      console.log(`\n  ${line}\n   친구에게 보낼 링크 (어디서든 접속 가능)\n\n   ${onlineURL}\n\n   * 링크가 열리기까지 10~30초 걸릴 수 있다.\n   * 서버를 끄면 링크도 사라지고, 다음엔 새 링크가 생긴다.\n  ${line}\n`);
+    }
+  };
+  cf.stdout.on('data', onData); cf.stderr.on('data', onData);
+  cf.on('exit', code => { if (!onlineURL) console.log(`\n  [온라인 링크 실패] cloudflared 종료 (코드 ${code}). 같은 와이파이 주소는 계속 쓸 수 있다.\n`); onlineURL = null; });
+  const stop = () => { try { cf.kill(); } catch {} process.exit(0); };
+  process.on('SIGINT', stop); process.on('SIGTERM', stop); process.on('exit', () => { try { cf.kill(); } catch {} });
+}
