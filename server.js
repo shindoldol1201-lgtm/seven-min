@@ -20,10 +20,11 @@ const T = Object.fromEntries(Object.entries(EVENTS).map(([k, v]) => [k, v * K]))
 const TICK = 1 / 20;
 
 // ---------------- 정적 파일 ----------------
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.png': 'image/png', '.json': 'application/json' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2', '.svg': 'image/svg+xml' };
 const ROUTES = [
   ['/shared/', path.join(ROOT, 'shared')],
   ['/lib/', path.join(ROOT, 'node_modules/three/build')],
+  ['/fonts/', path.join(ROOT, 'node_modules/galmuri/dist')],
   ['/', path.join(ROOT, 'public')],
 ];
 const server = http.createServer((req, res) => {

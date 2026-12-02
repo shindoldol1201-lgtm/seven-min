@@ -1,5 +1,6 @@
 // 절차적 텍스처 + 로우폴리 모델
 import * as THREE from '/lib/three.module.js';
+import { PIXEL } from './style.js';
 
 export const M = (color, o = {}) => new THREE.MeshStandardMaterial({
   color, roughness: o.r ?? 0.85, metalness: o.m ?? 0, emissive: o.e ?? 0x000000, emissiveIntensity: o.ei ?? 1,
@@ -7,11 +8,16 @@ export const M = (color, o = {}) => new THREE.MeshStandardMaterial({
 });
 export const Glow = (color, o = 1) => new THREE.MeshBasicMaterial({ color, transparent: o < 1, opacity: o, fog: false });
 
-function canvasTex(w, h, draw, rep = [1, 1]) {
-  const c = document.createElement('canvas'); c.width = w; c.height = h;
+function canvasTex(w, h, draw, rep = [1, 1], down = 4) {
+  let c = document.createElement('canvas'); c.width = w; c.height = h;
   draw(c.getContext('2d'), w, h);
+  if (PIXEL && down > 1) { // 도트: 작은 캔버스로 줄여서 텍셀을 크게
+    const s = document.createElement('canvas'); s.width = Math.max(8, w / down | 0); s.height = Math.max(8, h / down | 0);
+    const x = s.getContext('2d'); x.imageSmoothingEnabled = true; x.drawImage(c, 0, 0, s.width, s.height); c = s;
+  }
   const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(...rep);
-  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = PIXEL ? 1 : 4;
+  if (PIXEL) { t.magFilter = THREE.NearestFilter; t.minFilter = THREE.NearestMipmapNearestFilter; }
   return t;
 }
 function grime(x, w, h, n, a, dark = '0,0,0') {
@@ -46,7 +52,7 @@ export const tex = {
   }),
   sign: (text, bg = '#0f7a3a', fg = '#e8ffe8') => canvasTex(512, 160, (x, w, h) => {
     x.fillStyle = bg; x.fillRect(0, 0, w, h); x.fillStyle = fg; x.font = 'bold 84px sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(text, w / 2, h / 2 + 4);
-  }),
+  }, [1, 1], 2),
   hand: () => canvasTex(128, 128, (x, w, h) => {
     x.fillStyle = 'rgba(120,0,0,.9)'; x.translate(64, 76);
     x.beginPath(); x.ellipse(0, 10, 24, 28, 0, 0, 7); x.fill();

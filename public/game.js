@@ -1,6 +1,7 @@
 import * as THREE from '/lib/three.module.js';
 import { MAP, W, H, CELL, WALL_H, BASE_LOOP, ROOMS, tile, cellOf, center, find, solid, slide, lineOfSight, fmt } from '/shared/map.js';
 import * as S from './audio.js';
+import { PIXEL } from './style.js';
 import { M, Glow, tex, human, monster, animateWalk, locker, bed, desk, leverBox, rubble } from './models.js';
 
 const $ = id => document.getElementById(id);
@@ -8,6 +9,7 @@ const QS = new URLSearchParams(location.search);
 const TEST = QS.has('test'); // 헤드리스 테스트용: 포인터 락 없이 진행
 export const MOBILE = QS.has('mobile') || (matchMedia('(pointer: coarse)').matches && !QS.has('desktop'));
 if (MOBILE) document.documentElement.classList.add('mobile');
+if (PIXEL) document.documentElement.classList.add('pixel');
 
 // ---------------- 렌더러 ----------------
 const renderer = new THREE.WebGLRenderer({ canvas: $('view'), antialias: !MOBILE, preserveDrawingBuffer: TEST, powerPreference: 'high-performance' });
@@ -21,7 +23,43 @@ scene.fog = new THREE.FogExp2(FOG.base, .085); scene.background = new THREE.Colo
 const camera = new THREE.PerspectiveCamera(72, 1, .05, 90);
 scene.add(camera);
 const hemi = new THREE.HemisphereLight(0x3a4450, 0x0a0806, .45); scene.add(hemi);
-function resize() { renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }
+// ---------------- 도트 후처리: 저해상도 렌더 → 톤매핑 → 4×4 디더링 + 색 단계 축소 → 픽셀 그대로 확대 ----------------
+const PIX_H = +(QS.get("pix") || (MOBILE ? 160 : 180));
+const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, magFilter: THREE.NearestFilter, minFilter: THREE.NearestFilter });
+const postScene = new THREE.Scene(), postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const postMat = new THREE.ShaderMaterial({
+  uniforms: { tDiffuse: { value: rt.texture }, res: { value: new THREE.Vector2(4, 4) }, exposure: { value: 1.15 }, levels: { value: +(QS.get("lv") || 12) } },
+  vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
+  fragmentShader: `
+    uniform sampler2D tDiffuse; uniform vec2 res; uniform float exposure; uniform float levels; varying vec2 vUv;
+    vec3 rrt(vec3 v) { vec3 a = v * (v + 0.0245786) - 0.000090537; vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081; return a / b; }
+    vec3 aces(vec3 c) {
+      const mat3 I = mat3(vec3(0.59719, 0.07600, 0.02840), vec3(0.35458, 0.90834, 0.13383), vec3(0.04823, 0.01566, 0.83777));
+      const mat3 O = mat3(vec3(1.60475, -0.10208, -0.00327), vec3(-0.53108, 1.10813, -0.07276), vec3(-0.07367, -0.00605, 1.07602));
+      c *= exposure / 0.6; return clamp(O * rrt(I * c), 0., 1.);
+    }
+    vec3 toSRGB(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1. / 2.4)) - 0.055, step(0.0031308, c)); }
+    float b2(vec2 a) { a = floor(a); return fract(dot(a, vec2(0.5, a.y * 0.75))); }
+    float bayer(vec2 a) { return b2(0.5 * a) * 0.25 + b2(a); }
+    void main() {
+      vec2 px = floor(vUv * res);
+      vec3 c = toSRGB(aces(texture2D(tDiffuse, (px + 0.5) / res).rgb));
+      c = pow(c, vec3(1.08)) * vec3(0.97, 1.0, 0.96);               // 살짝 눌린 대비 + 녹색 기운
+      c = floor(c * levels + bayer(px)) / levels;
+      gl_FragColor = vec4(c, 1.);
+    }`,
+  depthTest: false, depthWrite: false,
+});
+postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMat));
+function draw() {
+  if (!PIXEL) { renderer.render(scene, camera); return; }
+  renderer.setRenderTarget(rt); renderer.render(scene, camera);
+  renderer.setRenderTarget(null); renderer.render(postScene, postCam);
+}
+function resize() {
+  renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  const h = PIX_H, w = Math.round(h * innerWidth / innerHeight); rt.setSize(w, h); postMat.uniforms.res.value.set(w, h);
+}
 addEventListener('resize', resize); resize();
 
 // ---------------- 맵 생성 ----------------
@@ -354,6 +392,24 @@ $('joinBtn').addEventListener('click', join);
 $('name').addEventListener('keydown', e => { if (e.key === 'Enter') join(); });
 $('startBtn').addEventListener('click', () => { S.init(); send({ t: 'start' }); grab(); });
 $('againBtn').addEventListener('click', () => { send({ t: 'start' }); grab(); });
+// 전체화면 / 설치
+function toggleFS() {
+  const d = document, el = d.documentElement;
+  if (d.fullscreenElement || d.webkitFullscreenElement) (d.exitFullscreen || d.webkitExitFullscreen).call(d);
+  else (el.requestFullscreen?.({ navigationUI: 'hide' }) ?? el.webkitRequestFullscreen?.())?.then?.(() => MOBILE && screen.orientation?.lock?.('landscape').catch(() => {})).catch?.(() => {});
+}
+$('fsBtn').addEventListener('click', e => { e.stopPropagation(); toggleFS(); });
+const updFS = () => { $('fsBtn').textContent = document.fullscreenElement ? '⛶ 창 모드' : '⛶ 전체화면'; };
+document.addEventListener('fullscreenchange', updFS);
+addEventListener('keydown', e => { if (e.code === 'KeyO' && !e.repeat && document.activeElement?.tagName !== 'INPUT') toggleFS(); });
+let installEvt = null;
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; $('installBtn').classList.remove('hidden'); });
+$('installBtn').addEventListener('click', async e => { e.stopPropagation(); if (!installEvt) return; installEvt.prompt(); await installEvt.userChoice; installEvt = null; $('installBtn').classList.add('hidden'); });
+addEventListener('appinstalled', () => $('installBtn').classList.add('hidden'));
+const standalone = matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches || navigator.standalone;
+if (/iPhone|iPad|iPod/.test(navigator.userAgent) && !standalone) $('iosHint').style.display = 'block';
+if (standalone) $('fsBtn').classList.add('hidden');
+if ('serviceWorker' in navigator && !TEST) navigator.serviceWorker.register('/sw.js').catch(() => {});
 function grab() {
   if (TEST) return;
   if (MOBILE) { const el = document.documentElement; (el.requestFullscreen?.({ navigationUI: 'hide' }) ?? Promise.resolve()).then(() => screen.orientation?.lock?.('landscape')).catch(() => {}); }
@@ -501,7 +557,8 @@ function loop(now) {
   requestAnimationFrame(loop);
   const dt = Math.min(.05, (now - last) / 1000); last = now; frame++;
   $('hud').style.display = game.phase === 'run' ? '' : 'none';
-  if (game.phase !== 'run') { renderer.render(scene, camera); return; }
+  $('topBtns').style.display = game.phase === 'run' && $('pause').classList.contains('hidden') ? 'none' : '';
+  if (game.phase !== 'run') { draw(); return; }
   const t = game.time + Math.min(.25, (now - game.recvAt) / 1000);
   const clock = t / net.K;
 
@@ -637,7 +694,7 @@ function loop(now) {
   if ($('reset').classList.contains('on')) noiseCanvas(resetC, 160, 90);
   if (!$('map').classList.contains('hidden')) drawMap();
 
-  renderer.render(scene, camera);
+  draw();
 }
 requestAnimationFrame(loop);
 

@@ -10,6 +10,7 @@
     "online": "node -e \"process.env.ONLINE=1;import('./server.js')\""
   },
   "dependencies": {
+    "galmuri": "2.40.3",
     "three": "0.160.0",
     "ws": "8.18.0"
   },
