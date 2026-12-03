@@ -56,6 +56,13 @@ canvas#view { position: fixed; inset: 0; width: 100%; height: 100%; display: blo
 #bars { left: 26px; bottom: 24px; font-size: 12px; color: var(--dim); }
 .bar { width: 180px; height: 5px; background: rgba(255,255,255,.12); margin: 3px 0 8px; }
 .bar > i { display: block; height: 100%; background: #ddd; }
+.bar.stam { width: 300px; height: 12px; border-radius: 6px; overflow: hidden; background: rgba(255,255,255,.15); border: 1px solid rgba(255,255,255,.35); box-shadow: 0 0 8px rgba(0,0,0,.8); }
+.bar.stam > i { background: #3ee07a; border-radius: 6px; transition: background .2s; }
+#bars .bl { color: #eee; font-weight: 700; text-shadow: 0 0 6px #000; }
+#hideBox { position: absolute; left: 50%; top: 22%; transform: translateX(-50%); z-index: 4; text-align: center; color: #e8f2ff; font-size: 16px; text-shadow: 0 0 8px #000; }
+#hideBox .hbar { width: 260px; height: 10px; margin: 6px auto 0; border-radius: 5px; overflow: hidden; background: rgba(255,255,255,.15); border: 1px solid rgba(255,255,255,.35); }
+#hideBox .hbar i { display: block; height: 100%; background: #7fc8ff; }
+#hideBox.warn { color: #ff6b6b; animation: hb .5s infinite alternate; } @keyframes hb { to { opacity: .55; } }
 #prompt { left: 50%; bottom: 120px; transform: translateX(-50%); font-size: 16px; text-shadow: 0 0 8px #000; }
 .key { display: inline-block; min-width: 24px; padding: 0 6px; margin-right: 6px; border: 1px solid rgba(255,255,255,.6); border-radius: 4px; text-align: center; font-size: 13px; }
 #cross { left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px 0 0 -2px; border-radius: 50%; background: rgba(255,255,255,.55); }
@@ -117,7 +124,7 @@ html.mobile, html.mobile body { touch-action: none; -webkit-touch-callout: none;
 #touch button.on { background: rgba(255,255,255,.3); }
 #touch button.act { border-color: #9fd18f; color: #cfeec4; }
 #tBtns [data-b="sprint"] { grid-column: 2; } #tBtns [data-b="use"] { grid-column: 3; }
-#tFly { position: absolute; right: calc(110px + env(safe-area-inset-right)); top: 40%; display: flex; flex-direction: column; gap: 10px; }
+#tFly { position: absolute; left: 50%; bottom: calc(10px + env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; flex-direction: column; gap: 8px; }
 #rotate { display: none; }
 @media (orientation: portrait) { html.mobile #rotate { display: flex; position: fixed; inset: 0; z-index: 50; background: #050505; color: var(--ink); flex-direction: column; align-items: center; justify-content: center; gap: 12px; font-size: 18px; } html.mobile #rotate div { font-size: 48px; } }
 html.mobile #help, html.mobile #cross { display: none; }
@@ -126,7 +133,7 @@ html.mobile #obj { left: calc(12px + env(safe-area-inset-left)); top: 8px; max-w
 html.mobile #team { right: calc(10px + env(safe-area-inset-right)); top: 8px; min-width: 0; padding: 6px 10px; font-size: 12px; }
 html.mobile #team .row { line-height: 1.5; }
 html.mobile #bars { left: calc(12px + env(safe-area-inset-left)); bottom: auto; top: 92px; font-size: 10px; }
-html.mobile .bar { width: 110px; }
+html.mobile .bar { width: 110px; } html.mobile .bar.stam { width: 180px; height: 10px; } html.mobile #hideBox { top: 18%; font-size: 14px; } html.mobile #hideBox .hbar { width: 200px; }
 html.mobile #prompt { bottom: 40%; font-size: 14px; }
 html.mobile #toast { top: 64px; font-size: 18px; }
 html.mobile #sub { bottom: 150px; font-size: 14px; max-width: 60%; }
@@ -154,7 +161,7 @@ html.pixel .mono { font-family: 'GalmuriMono9', 'Galmuri11', monospace; }
 html.pixel #clock .t { font-size: 44px; letter-spacing: .04em; }
 html.pixel #team, html.pixel .card input { border-radius: 0; }
 html.pixel #team { border: 2px solid rgba(255,255,255,.12); }
-html.pixel .bar { height: 6px; } html.pixel .bar > i { background-image: repeating-linear-gradient(90deg, transparent 0 6px, rgba(0,0,0,.5) 6px 8px); }
+html.pixel .bar:not(.stam) { height: 6px; } html.pixel .bar > i { background-image: repeating-linear-gradient(90deg, transparent 0 6px, rgba(0,0,0,.5) 6px 8px); }
 html.pixel .card h1 { font-weight: 700; }
 /* 전체화면·설치 버튼 */
 #topBtns { position: fixed; right: 14px; top: 14px; display: flex; gap: 8px; z-index: 20; }
@@ -179,9 +186,10 @@ html.pixel .card h1 { font-weight: 700; }
   <div id="obj"><b>OBJECTIVE</b><span id="objT">길을 익혀라</span></div>
   <div id="team"><div class="h">TEAM</div><div id="teamRows"></div></div>
   <div id="bars">
-    <div>체력</div><div class="bar"><i id="stam" style="width:100%"></i></div>
+    <div class="bl">체력</div><div class="bar stam"><i id="stam" style="width:100%"></i></div>
     <div>캠코더 배터리</div><div class="bar"><i id="batt" style="width:100%;background:#9fd18f"></i></div>
   </div>
+  <div id="hideBox" class="hidden"><div>숨 참는 중 <b id="hideN">20초</b></div><div class="hbar"><i id="hideBar"></i></div></div>
   <div id="cross"></div>
   <div id="prompt"></div>
   <div id="toast"></div>

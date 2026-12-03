@@ -211,8 +211,8 @@ function onMsg(m) {
     case 'chase': if (m.id === me.id && me.alive) { S.stinger(); pulseHurt(); } break;
     case 'lever': onLever(m); break;
     case 'locker': { const l = world.lockers.find(l => l.x === m.x && l.y === m.y); if (l && me.alive) { S.slam(l.wx, l.wz); if (m.hit) S.scream(); } break; }
-    case 'hid': { if (m.id === me.id) { me.hidden = [m.x, m.y]; setLockerView(true); } const l = world.lockers.find(l => l.x === m.x && l.y === m.y); if (l) S.creak(l.wx, l.wz); break; }
-    case 'unhid': break;
+    case 'hid': { if (m.id === me.id) { me.hidden = [m.x, m.y]; me.hideStart = performance.now(); me.hideLim = (m.lim || 20) * 1000; setLockerView(true); } const l = world.lockers.find(l => l.x === m.x && l.y === m.y); if (l) S.creak(l.wx, l.wz); break; }
+    case 'unhid': if (m.forced) { const p = game.players.get(m.id); if (p && me.alive) S.slam(p.x, p.z); } break;
     case 'hand': addHand(m); break;
     case 'escaped': if (m.id === me.id) { me.escaped = true; toast('탈출했다', '남은 팀원을 기다리는 중 — 자유 시점'); } else toast(`${nameOf(m.id)} 탈출`); break;
     case 'won': showWon(m); break;
@@ -500,7 +500,7 @@ function movePlayer(dt) {
   const crouch = me.crouch || keys.ControlLeft;
   const sprint = (keys.ShiftLeft || keys.ShiftRight || keys.Sprint) && il > 0 && !crouch && me.stamina > 0.02;
   const speed = crouch ? 1.6 : sprint ? 5.1 : 3.0;
-  if (sprint) { me.stamina -= dt / 4.5; me.tired = me.stamina <= .02; } else me.stamina = Math.min(1, me.stamina + dt * (il > 0 ? .12 : .22));
+  if (sprint) { me.stamina -= dt / 6.5; me.tired = me.stamina <= .02; } else me.stamina = Math.min(1, me.stamina + dt * (il > 0 ? .12 : .22));
   if (me.tired && me.stamina > .35) me.tired = false;
   const [nx, nz] = slide(me.x, me.z, ix * speed * dt, iz * speed * dt, .32, game.st);
   const moved = Math.hypot(nx - me.x, nz - me.z); me.x = nx; me.z = nz;
@@ -693,7 +693,8 @@ function loop(now) {
   $('clockT').textContent = fmt(clock); $('clockT').classList.toggle('warn', clock > 390);
   $('clockSub').textContent = `/ 07:00`;
   $('objT').textContent = objective(clock);
-  $('stam').style.width = (me.stamina * 100) + '%'; $('stam').style.background = me.tired ? '#e03b3b' : '#ddd';
+  $('stam').style.width = (me.stamina * 100) + '%'; $('stam').style.background = me.tired ? '#ff3b3b' : me.stamina < .35 ? '#ffb020' : '#3ee07a';
+  { const hb = $('hideBox'); if (me.hidden && me.hideLim) { const left = Math.max(0, 1 - (performance.now() - me.hideStart) / me.hideLim); hb.classList.remove('hidden'); $('hideBar').style.width = left * 100 + '%'; $('hideBar').style.background = left < .3 ? '#ff3b3b' : '#7fc8ff'; $('hideN').textContent = Math.ceil(left * me.hideLim / 1000) + '초'; hb.classList.toggle('warn', left < .3); } else hb.classList.add('hidden'); }
   $('batt').style.width = (me.batt * 100) + '%';
   const inWin = clock >= T.syncOpen && clock <= T.syncClose && !game.synced;
   $('sync').classList.toggle('hidden', !inWin);

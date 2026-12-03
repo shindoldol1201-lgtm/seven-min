@@ -106,7 +106,8 @@ function sync() {
   const ghost = !me.alive || me.escaped;
   $('tFly').style.display = run && ghost ? '' : 'none';
   btn('use').textContent = ghost ? '손자국' : 'E';
-  btn('sprint').style.display = me.hidden ? 'none' : '';
+  btn('sprint').style.display = me.hidden || ghost ? 'none' : '';
+  for (const k of ['cam', 'crouch', 'flash']) btn(k).style.display = ghost ? 'none' : '';
   if (keys.AutoRun && !keys.Sprint) keys.Sprint = 'auto';
   if (!keys.AutoRun && keys.Sprint === 'auto') keys.Sprint = false;
 }

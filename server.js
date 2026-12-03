@@ -18,6 +18,8 @@ const DEV = !!process.env.DEV;
 const K = LOOP / BASE_LOOP;
 const T = Object.fromEntries(Object.entries(EVENTS).map(([k, v]) => [k, v * K]));
 const TICK = 1 / 20;
+const HIDE_MAX = +process.env.HIDE_MAX || 20;   // 사물함에 연속으로 숨을 수 있는 시간(초)
+const HIDE_CD = 6;                              // 나온 뒤 다시 숨을 수 있을 때까지(초)
 
 // ---------------- 정적 파일 ----------------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2', '.svg': 'image/svg+xml' };
@@ -343,6 +345,14 @@ function pullLever(p, which) {
   broadcast({ t: 'lever', which, ok: true, by: p.id, synced: G.synced });
 }
 
+function unhide(p, forced = false) {
+  if (!p.hidden) return;
+  const [lx, ly] = p.hidden; p.hidden = null; p.seenHiding = false; p.hideCD = G.t + HIDE_CD;
+  const out = [[0, 1], [0, -1], [1, 0], [-1, 0]].map(([dx, dy]) => [lx + dx, ly + dy]).find(([x, y]) => !solid(x, y, G.st)) ?? [lx, ly + 1];
+  p.x = center(out[0]); p.z = center(out[1]); p.ry = Math.atan2(p.x - center(lx), p.z - center(ly));
+  send(p, { t: 'tp', x: p.x, z: p.z, ry: p.ry }); broadcast({ t: 'unhid', id: p.id, forced });
+  if (forced) { send(p, { t: 'toast', msg: '숨이 막혀서 사물함 문을 박차고 나왔다!' }); p.noise = 2; }
+}
 function tick() {
   if (G.phase !== 'run') return;
   if (G.paused) { snapshot(); return; }
@@ -353,6 +363,7 @@ function tick() {
 
   for (const p of players.values()) {
     if (!inside(p)) continue;
+    if (p.hidden && G.t - p.hideT >= HIDE_MAX) unhide(p, true);
     // 화재
     if (burning(cellOf(p.x), cellOf(p.z), G.st)) { p.burn += TICK; if (p.burn > 0.7) killPlayer(p, 'fire'); } else p.burn = Math.max(0, p.burn - TICK);
     // 탈출
@@ -430,20 +441,15 @@ wss.on('connection', ws => {
         const [lx, ly] = [m.x | 0, m.y | 0];
         if (tile(lx, ly) !== 'L' || Math.hypot(center(lx) - p.x, center(ly) - p.z) > 2.3) break;
         if ([...players.values()].some(q => q.hidden && q.hidden[0] === lx && q.hidden[1] === ly)) { send(p, { t: 'toast', msg: '이미 누가 들어가 있다.' }); break; }
-        p.hidden = [lx, ly];
+        if (G.t < (p.hideCD ?? -1)) { send(p, { t: 'toast', msg: `아직 숨이 차다. ${Math.ceil(p.hideCD - G.t)}초 뒤에 다시 숨을 수 있다.` }); break; }
+        p.hidden = [lx, ly]; p.hideT = G.t;
         // 괴물이 보고 있었다면 들킨다
         p.seenHiding = G.t >= T.monsterWake && dist(mon, p) < 8 && lineOfSight(mon.x, mon.z, p.x, p.z, G.st) && (mon.state === 'chase' || angDiff(Math.atan2(p.x - mon.x, p.z - mon.z), mon.ry) < 1.1);
         const k = lx + ',' + ly; G.curLockers.set(k, (G.curLockers.get(k) ?? 0) + 1);
-        broadcast({ t: 'hid', id: p.id, x: lx, y: ly });
+        broadcast({ t: 'hid', id: p.id, x: lx, y: ly, lim: HIDE_MAX });
         break;
       }
-      case 'unhide':
-        if (!p.hidden) break;
-        { const [lx, ly] = p.hidden; p.hidden = null; p.seenHiding = false;
-          const out = [[0, 1], [0, -1], [1, 0], [-1, 0]].map(([dx, dy]) => [lx + dx, ly + dy]).find(([x, y]) => !solid(x, y, G.st)) ?? [lx, ly + 1];
-          p.x = center(out[0]); p.z = center(out[1]); p.ry = Math.atan2(p.x - center(lx), p.z - center(ly));
-          send(p, { t: 'tp', x: p.x, z: p.z, ry: p.ry }); broadcast({ t: 'unhid', id: p.id }); }
-        break;
+      case 'unhide': unhide(p); break;
       case 'lever': if (m.which === 'A' || m.which === 'B') pullLever(p, m.which); break;
       case 'hand':
         if (p.alive || p.hands >= 8 || G.phase !== 'run') break;
