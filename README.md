@@ -105,7 +105,10 @@ DEV=1 npm start
 server.js          서버 권위 20Hz 틱: 타이머, 이벤트, 괴물 AI, 학습 데이터, 판정
 shared/map.js      맵 격자(40×21칸, 칸당 2m), 이벤트 시각, 충돌·시야 함수 — 서버와 클라이언트 공용
 public/game.js     Three.js 1인칭 렌더링, 입력, 네트워크, HUD, 연출
-public/models.js   절차적 텍스처, 로우폴리 모델
+public/chars.js    유기적 캐릭터·괴물·소품 (고화질)
+public/pbr.js      절차적 PBR 텍스처 (색·요철·거칠기)
+public/arch.js     걸레받이·손잡이·문틀·배관 등 건축 디테일
+public/models.js   표지판·불꽃·손자국 텍스처
 public/audio.js    WebAudio 절차적 사운드 (3D 괴물 발소리, 심장박동, 경보, 리셋 글리치 등)
 ```
 
@@ -131,3 +134,7 @@ public/audio.js    WebAudio 절차적 사운드 (3D 괴물 발소리, 심장박�
 - 잔상을 보고 "아 저기서 죽었지" 같은 대화가 자연스럽게 나오는가?
 - L4 복제체를 처음 봤을 때 디스코드로 "너 어디야?"가 나오는가? 아니면 그냥 당하는가?
 - 괴물 추격 속도는 L1이 4.3m/s, 루프마다 +0.12다. 달리기는 5.1m/s에 4.5초까지다. 이 차이가 너무 쉬운지 어려운지 본다.
+
+## 화면 모드
+
+기본은 고화질이다. 주소 뒤에 `?pixel`을 붙이면 도트 모드가 된다 (예: `https://seven-min.onrender.com/?pixel`). PC에서 블룸을 끄려면 `?nobloom`.
