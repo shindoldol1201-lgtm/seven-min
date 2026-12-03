@@ -24,6 +24,7 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
 const ROUTES = [
   ['/shared/', path.join(ROOT, 'shared')],
   ['/lib/', path.join(ROOT, 'node_modules/three/build')],
+  ['/jsm/', path.join(ROOT, 'node_modules/three/examples/jsm')],
   ['/fonts/', path.join(ROOT, 'node_modules/galmuri/dist')],
   ['/', path.join(ROOT, 'public')],
 ];

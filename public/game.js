@@ -2,7 +2,11 @@ import * as THREE from '/lib/three.module.js';
 import { MAP, W, H, CELL, WALL_H, BASE_LOOP, ROOMS, tile, cellOf, center, find, solid, slide, lineOfSight, fmt } from '/shared/map.js';
 import * as S from './audio.js';
 import { PIXEL } from './style.js';
-import { M, Glow, tex, human, monster, animateWalk, locker, bed, desk, leverBox, rubble } from './models.js';
+import { M, Glow, tex } from './models.js';
+import { Mat, human, monster, animateWalk, locker, bed, desk, leverBox, rubble } from './chars.js';
+import { PBR } from './pbr.js';
+import { buildArch, fixtureHousing } from './arch.js';
+const HD = !PIXEL;
 
 const $ = id => document.getElementById(id);
 const QS = new URLSearchParams(location.search);
@@ -51,23 +55,37 @@ const postMat = new THREE.ShaderMaterial({
   depthTest: false, depthWrite: false,
 });
 postScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), postMat));
+// HD: 약한 환경 반사(금속·젖은 바닥 하이라이트) + PC에서만 약한 블룸
+let composer = null;
+if (HD) {
+  import('three/addons/environments/RoomEnvironment.js').then(({ RoomEnvironment }) => {
+    const pm = new THREE.PMREMGenerator(renderer); scene.environment = pm.fromScene(new RoomEnvironment(renderer), .04).texture;
+  });
+  if (!MOBILE && !QS.has('nobloom')) Promise.all([
+    import('three/addons/postprocessing/EffectComposer.js'), import('three/addons/postprocessing/RenderPass.js'),
+    import('three/addons/postprocessing/UnrealBloomPass.js'), import('three/addons/postprocessing/OutputPass.js'),
+  ]).then(([{ EffectComposer }, { RenderPass }, { UnrealBloomPass }, { OutputPass }]) => {
+    const c = new EffectComposer(renderer); c.addPass(new RenderPass(scene, camera));
+    c.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), .32, .45, .82)); c.addPass(new OutputPass());
+    composer = c; resize();
+  });
+}
 function draw() {
-  if (!PIXEL) { renderer.render(scene, camera); return; }
+  if (!PIXEL) { if (composer) composer.render(); else renderer.render(scene, camera); return; }
   renderer.setRenderTarget(rt); renderer.render(scene, camera);
   renderer.setRenderTarget(null); renderer.render(postScene, postCam);
 }
 function resize() {
-  renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight, false); if (composer) composer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
   const h = PIX_H, w = Math.round(h * innerWidth / innerHeight); rt.setSize(w, h); postMat.uniforms.res.value.set(w, h);
 }
 addEventListener('resize', resize); resize();
 
 // ---------------- 맵 생성 ----------------
 const world = { lockers: [], levers: {}, fixtures: [], fires: [], rubble: [], hands: [] };
-const wallMat = M(0xffffff, { map: tex.wall() });
-const floorMat = M(0xffffff, { map: tex.floor(), r: .6 });
-const ceilT = tex.ceil(); ceilT.repeat.set(W, H);
-const ceilMat = M(0xffffff, { map: ceilT });
+const wallMat = Mat({ tex: PBR.wall(), r: .8, bump: 1.6, env: .12 });
+const floorMat = Mat({ tex: PBR.floor([W, H]), r: .6, bump: .8, env: .35 });
+const ceilMat = Mat({ tex: PBR.ceil([W, H]), r: .9, bump: 1 });
 const sootable = [wallMat, floorMat, ceilMat];
 {
   const cells = [];
@@ -87,17 +105,16 @@ const DIRS = [[0, 1], [0, -1], [1, 0], [-1, 0]];
 const facingOf = (x, y) => { for (const [dx, dy] of DIRS) if (!solid(x + dx, y + dy, {}) || tile(x + dx, y + dy) === 'C' || tile(x + dx, y + dy) === 'F') return [dx, dy]; return [0, 1]; };
 const yawOf = ([dx, dy]) => Math.atan2(dx, dy);
 const inRect = (x, y, [a, b, c, d]) => x >= a && x <= c && y >= b && y <= d;
-const lockerMat = M(0x56645e, { m: .45, r: .55 });
 for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
   const t = tile(x, y), cx = center(x), cz = center(y);
   if (t === 'L') {
-    const f = facingOf(x, y), g = locker(lockerMat); g.position.set(cx - f[0] * .3, 0, cz - f[1] * .3); g.rotation.y = yawOf(f); scene.add(g);
+    const f = facingOf(x, y), g = locker(); g.position.set(cx - f[0] * .3, 0, cz - f[1] * .3); g.rotation.y = yawOf(f); scene.add(g);
     world.lockers.push({ x, y, f, g, wx: cx, wz: cz });
   } else if (t === 'b') {
     const g = inRect(x, y, [14, 8, 23, 12]) ? desk() : bed();
     const f = facingOf(x, y); g.position.set(cx, 0, cz); g.rotation.y = yawOf(f) + (Math.random() < .5 ? 0 : Math.PI / 2) + (Math.random() - .5) * .25; scene.add(g);
   } else if (t === 'A' || t === 'B') {
-    const f = facingOf(x, y), g = leverBox(t === 'A' ? 'A · 발전실' : 'B · 배전실');
+    const f = facingOf(x, y), lb = t === 'A' ? 'A · 발전실' : 'B · 배전실', g = leverBox(lb, tex.sign(lb, '#d8c040', '#111'));
     g.position.set(cx - f[0] * .65, 0, cz - f[1] * .65); g.rotation.y = yawOf(f); scene.add(g);
     world.levers[t] = { x, y, f, g, wx: cx, wz: cz };
   } else if (t === 'E') {
@@ -134,9 +151,11 @@ world.fireLight = new THREE.PointLight(0xff6a20, 0, 14, 1.6); world.fireLight.po
   for (const r of ROOMS) spots.push([(r.r[0] + r.r[2] + 1) / 2 * CELL, (r.r[1] + r.r[3] + 1) / 2 * CELL]);
   spots.push([16 * CELL, 9 * CELL], [22 * CELL, 11 * CELL]);
   const tubeOn = M(0xffffff, { e: 0xe8f4ff, ei: 1.2 }), tubeOff = M(0x666666);
+  buildArch(scene, n => tex.sign(n, '#e6e2d6', '#1a1f1c'));
   for (const [x, z] of spots) {
     const broken = Math.random() < .3, dead = Math.random() < .12;
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1.2, .05, .18), dead ? tubeOff : tubeOn.clone()); mesh.position.set(x, WALL_H - .03, z); scene.add(mesh);
+    fixtureHousing(scene, x, z);
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1.24, .02, .26), dead ? tubeOff : tubeOn.clone()); mesh.position.set(x, WALL_H - .1, z); scene.add(mesh);
     world.fixtures.push({ x, z, broken, dead, mesh, ph: Math.random() * 10, lvl: 1 });
   }
   world.lightPool = Array.from({ length: 8 }, () => { const l = new THREE.PointLight(0xdfeaff, 0, 12, 1.5); scene.add(l); return l; });
