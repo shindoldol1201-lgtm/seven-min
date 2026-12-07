@@ -315,10 +315,10 @@ function onEvent(e) {
 }
 function onLever(m) {
   const l = world.levers[m.which]; S.clank(l.wx, l.wz, m.ok);
-  if (m.ok) { setLeverVisual(l, true); toast(`${m.which} 레버 작동`, `${nameOf(m.by)}${m.synced ? ' — 동시 작동 성공! 06:00에 비상구가 열린다' : ' — 다른 쪽도 지금!'}`); }
+  if (m.ok) { setLeverVisual(l, true); toast(`${m.which} 레버 작동`, `${nameOf(m.by)}${m.synced ? ` — 동시 작동 성공! ${fmt(net.T.exitOpen / net.K)}에 비상구가 열린다` : ' — 다른 쪽도 지금!'}`); }
   else {
     sparks(l);
-    if (m.by === me.id) toast(m.early ? '레버가 튕겨 나왔다' : '늦었다', m.early ? '아직이다… 05:00–05:20 사이에만 걸린다' : '동시 작동 창이 지났다');
+    if (m.by === me.id) toast(m.early ? '레버가 튕겨 나왔다' : '늦었다', m.early ? `아직이다… ${fmt(net.T.syncOpen / net.K)}–${fmt(net.T.syncClose / net.K)} 사이에만 걸린다` : '동시 작동 창이 지났다');
   }
 }
 function setLeverVisual(l, on) { l.g.userData.pivot.rotation.x = on ? .6 : -.5; l.g.userData.lamp.material.color.set(on ? 0x30ff60 : 0x801010); }
@@ -559,8 +559,8 @@ function objective(c) {
   if (!me.alive) return '잔류자 — 괴물은 안 보인다. 팀원을 보고, 손자국(E)으로 길을 알려라';
   if (me.escaped) return '탈출 — 팀원을 기다리는 중';
   if (game.st.exitOpen) return '비상구가 열렸다 — 동쪽 끝으로 탈출';
-  if (game.synced) return '레버 성공 — 06:00에 동쪽 비상구가 열린다. 살아남아라';
-  if (c < T.syncOpen) return '05:00–05:20 사이, 발전실(A)과 배전실(B) 레버를 함께 당겨라';
+  if (game.synced) return `레버 성공 — ${fmt(T.exitOpen)}에 동쪽 비상구가 열린다. 살아남아라`;
+  if (c < T.syncOpen) return `${fmt(T.syncOpen)}–${fmt(T.syncClose)} 사이, 발전실(A)과 배전실(B) 레버를 함께 당겨라`;
   if (c <= T.syncClose) return '지금! 두 레버를 당겨라';
   return '이번 루프는 놓쳤다 — 끝나기 전에 최대한 알아내라';
 }

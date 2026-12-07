@@ -14,9 +14,9 @@ export const EVENTS = {
   fire: 187,         // 03:07 화재
   collapse: 190,     // 03:10 북측 복도 붕괴
   sprinkler: 270,    // 04:30 스프링클러 — 남측 복도 불이 꺼진다
-  syncOpen: 300,     // 05:00 동시 작동 창 시작
-  syncClose: 320,    // 05:20 창 끝
-  exitOpen: 360,     // 06:00 비상구 개방 (레버 성공 시)
+  syncOpen: 180,     // 03:00 동시 작동 창 시작
+  syncClose: 210,    // 03:30 창 끝 (30초)
+  exitOpen: 240,     // 04:00 비상구 개방 (레버 성공 시)
 };
 
 function build() {
