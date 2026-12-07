@@ -109,4 +109,6 @@ export function clank(x, z, ok = true) {
 export function creak(x, z) { if (!ctx) return; const p = panner(x, 1.2, z, 2, 1.2); const o = tone(180, .5, { type: 'sawtooth', g: .05, dest: p, f2: 260 }); noise(.4, { type: 'bandpass', f: 900, q: 6, g: .15, dest: p }); }
 export function slam(x, z) { if (!ctx) return; const p = panner(x, 1.2, z, 3, 1); noise(.3, { f: 600, g: 1.2, dest: p }); tone(90, .3, { g: .6, dest: p, f2: 50 }); }
 export function exitOpen() { if (!ctx) return; tone(70, 3, { type: 'sawtooth', g: .12, f2: 40, attack: .3 }); noise(4, { type: 'highpass', f: 800, g: .12, at: 1, attack: 1 }); tone(523, 2, { g: .06, at: 1.5 }); tone(784, 2, { g: .05, at: 1.7 }); }
+export function sensorBeep() { if (!ctx) return; for (let i = 0; i < 3; i++) tone(1320, .09, { type: 'square', g: .05, at: i * .16 }); }
+export function sensorPlace() { if (!ctx) return; tone(880, .08, { type: 'square', g: .04 }); tone(1320, .1, { type: 'square', g: .04, at: .1 }); }
 export function whisper() { if (!ctx) return; const n = noise(1.6, { type: 'bandpass', f: 2400, q: 8, g: .2, attack: .3 }); n.fl.frequency.linearRampToValueAtTime(1600, now() + 1.6); }

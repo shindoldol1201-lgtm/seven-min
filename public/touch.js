@@ -11,6 +11,7 @@ root.innerHTML = `
   <div id="tBtns">
     <button data-b="cam" class="sm">캠코더</button>
     <button data-b="map" class="sm">도면</button>
+    <button data-b="sensor" class="sm">감지기</button>
     <button data-b="flash" class="sm">손전등</button>
     <button data-b="crouch" class="sm">웅크리기</button>
     <button data-b="sprint">달리기</button>
@@ -79,6 +80,7 @@ root.querySelectorAll('button').forEach(b => {
       case 'up': keys.Space = true; break;
       case 'down': keys.ControlLeft = true; break;
       case 'use': g.interact(); break;
+      case 'sensor': g.placeSensor(); break;
       case 'flash': if (me.alive) me.flash = !me.flash; break;
       case 'crouch': me.crouch = !me.crouch; break;
       case 'cam': me.cam = !me.cam; break;
@@ -107,7 +109,7 @@ function sync() {
   $('tFly').style.display = run && ghost ? '' : 'none';
   btn('use').textContent = ghost ? '손자국' : 'E';
   btn('sprint').style.display = me.hidden || ghost ? 'none' : '';
-  for (const k of ['cam', 'crouch', 'flash']) btn(k).style.display = ghost ? 'none' : '';
+  for (const k of ['cam', 'crouch', 'flash', 'sensor']) btn(k).style.display = ghost ? 'none' : '';
   if (keys.AutoRun && !keys.Sprint) keys.Sprint = 'auto';
   if (!keys.AutoRun && keys.Sprint === 'auto') keys.Sprint = false;
 }

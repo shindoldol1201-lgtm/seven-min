@@ -19,7 +19,10 @@ const K = LOOP / BASE_LOOP;
 const T = Object.fromEntries(Object.entries(EVENTS).map(([k, v]) => [k, v * K]));
 const TICK = 1 / 20;
 const HIDE_MAX = +process.env.HIDE_MAX || 20;   // 사물함에 연속으로 숨을 수 있는 시간(초)
-const HIDE_CD = 6;                              // 나온 뒤 다시 숨을 수 있을 때까지(초)
+const HIDE_CD = 6;
+const SENSOR_MAX = 2;      // 한 사람이 루프마다 설치할 수 있는 동작 감지기 수
+const SENSOR_R = 7;        // 감지 반경(m)
+let nextSensor = 1;                              // 나온 뒤 다시 숨을 수 있을 때까지(초)
 
 // ---------------- 정적 파일 ----------------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2', '.svg': 'image/svg+xml' };
@@ -294,13 +297,13 @@ function spawnPlayers() {
   let i = 0;
   for (const p of players.values()) {
     const [x, z] = SPAWNS[i++ % SPAWNS.length];
-    Object.assign(p, { x, z, ry: Math.PI / 2, alive: true, escaped: false, hidden: null, seenHiding: false, burn: 0, noise: 0, hands: 0 });
+    Object.assign(p, { x, z, ry: Math.PI / 2, alive: true, escaped: false, hidden: null, seenHiding: false, burn: 0, noise: 0, hands: 0, sensors: 0 });
   }
 }
 function startLoop(fresh) {
   if (fresh) { G.loop = 1; learn.heat.fill(0); learn.lockerUse.clear(); learn.tracks = []; }
   G.t = 0; G.st = {}; G.levers = {}; G.synced = false; G.fired = new Set(); G.hands = []; G.resetAt = 0;
-  G.curTracks = {}; G.curHeat.fill(0); G.curLockers = new Map(); G.recT = 0; G.noiseEvent = null;
+  G.sensors = []; G.curTracks = {}; G.curHeat.fill(0); G.curLockers = new Map(); G.recT = 0; G.noiseEvent = null;
   G.phase = 'run';
   mon = newMonster(); mim = null;
   spawnPlayers();
@@ -345,6 +348,16 @@ function pullLever(p, which) {
   broadcast({ t: 'lever', which, ok: true, by: p.id, synced: G.synced });
 }
 
+const sensorList = () => (G.sensors ?? []).map(({ id, x, z, by, on }) => ({ id, x, z, by, on }));
+function updateSensors() {
+  let changed = null;
+  const awake = G.t >= T.monsterWake;
+  for (const s of G.sensors ?? []) {
+    const on = awake && Math.hypot(mon.x - s.x, mon.z - s.z) < SENSOR_R;
+    if (on !== s.on) { s.on = on; if (on) changed = s.id; else changed ??= 0; }
+  }
+  if (changed !== null) broadcast({ t: 'sensors', list: sensorList(), trip: changed || null });
+}
 function unhide(p, forced = false) {
   if (!p.hidden) return;
   const [lx, ly] = p.hidden; p.hidden = null; p.seenHiding = false; p.hideCD = G.t + HIDE_CD;
@@ -361,6 +374,7 @@ function tick() {
   // 동시 작동 창이 닫혔는데 실패 → 레버 원위치
   if (G.t > T.syncClose && !G.synced && Object.keys(G.levers).length && !G.fired.has('syncFail')) { G.fired.add('syncFail'); G.levers = {}; broadcast({ t: 'event', e: 'syncFail' }); }
 
+  updateSensors();
   for (const p of players.values()) {
     if (!inside(p)) continue;
     if (p.hidden && G.t - p.hideT >= HIDE_MAX) unhide(p, true);
@@ -421,9 +435,10 @@ wss.on('connection', ws => {
       players.set(p.id, p);
       send(p, { t: 'welcome', id: p.id, color: p.color, dev: DEV, len: LOOP, T, lan: lanIPs().map(ip => `${ip}:${PORT}`), online: onlineURL });
       if (G.phase === 'run') {
-        const [x, z] = SPAWNS[p.id % SPAWNS.length]; Object.assign(p, { x, z, ry: Math.PI / 2, alive: true, escaped: false, hidden: null, burn: 0, hands: 0 });
+        const [x, z] = SPAWNS[p.id % SPAWNS.length]; Object.assign(p, { x, z, ry: Math.PI / 2, alive: true, escaped: false, hidden: null, burn: 0, hands: 0, sensors: 0 });
         send(p, { t: 'loop', loop: G.loop, len: LOOP, T, ghosts: learn.tracks[G.loop - 1] ?? null, spawns: { [p.id]: [x, z, p.ry] }, late: true });
         for (const h of G.hands) send(p, { t: 'hand', ...h });
+        send(p, { t: 'sensors', list: sensorList() });
       }
       lobbyState();
       return;
@@ -451,6 +466,15 @@ wss.on('connection', ws => {
       }
       case 'unhide': unhide(p); break;
       case 'lever': if (m.which === 'A' || m.which === 'B') pullLever(p, m.which); break;
+      case 'sensor': {
+        if (!inside(p) || p.hidden) break;
+        if ((p.sensors ?? 0) >= SENSOR_MAX) { send(p, { t: 'toast', msg: `감지기는 루프마다 ${SENSOR_MAX}개까지만 설치할 수 있다.` }); break; }
+        if (G.sensors.some(s => Math.hypot(s.x - p.x, s.z - p.z) < 3)) { send(p, { t: 'toast', msg: '바로 옆에 이미 감지기가 있다.' }); break; }
+        p.sensors = (p.sensors ?? 0) + 1;
+        G.sensors.push({ id: nextSensor++, x: +p.x.toFixed(2), z: +p.z.toFixed(2), by: p.id, on: false });
+        broadcast({ t: 'sensors', list: sensorList(), placed: p.id, left: SENSOR_MAX - p.sensors });
+        break;
+      }
       case 'hand':
         if (p.alive || p.hands >= 8 || G.phase !== 'run') break;
         if (![m.x, m.y, m.z, m.nx, m.nz].every(Number.isFinite)) break;

@@ -254,6 +254,20 @@ export function desk() {
   return g;
 }
 
+// 동작 감지기: 바닥에 세우는 작은 삼각대 장비
+export function sensorDevice() {
+  const g = new THREE.Group(), dark = Mat({ color: 0x2a2c2e, m: .6, r: .4, env: .4 });
+  for (let i = 0; i < 3; i++) {
+    const a = i * Math.PI * 2 / 3, leg = new THREE.Mesh(new THREE.CylinderGeometry(.008, .008, .34, 8), dark);
+    leg.position.set(Math.sin(a) * .08, .15, Math.cos(a) * .08); leg.rotation.set(Math.cos(a) * .35, 0, -Math.sin(a) * .35); g.add(leg);
+  }
+  const body = new THREE.Mesh(new RoundedBoxGeometry(.14, .1, .09, 3, .02), Mat({ color: 0xd8d4c4, r: .45, env: .3 })); body.position.y = .34; body.castShadow = true; g.add(body);
+  const eye = new THREE.Mesh(new THREE.SphereGeometry(.03, 20, 14, 0, Math.PI * 2, 0, Math.PI / 2), Mat({ color: 0x101012, r: .1, env: 1 })); eye.rotation.x = Math.PI / 2; eye.position.set(0, .34, .045); g.add(eye);
+  const led = new THREE.Mesh(new THREE.SphereGeometry(.011, 10, 8), new THREE.MeshBasicMaterial({ color: 0x30ff60, fog: false })); led.position.set(.05, .375, .046); g.add(led);
+  const glow = new THREE.PointLight(0xff2020, 0, 3, 2); glow.position.set(0, .45, .1); g.add(glow);
+  g.userData = { led, glow };
+  return g;
+}
 export function leverBox(label, signTex) {
   const g = new THREE.Group();
   const paint = Mat({ tex: PBR.metal([84, 92, 78]), m: .5, r: .5, env: .3, bump: .8 });

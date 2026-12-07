@@ -117,13 +117,13 @@ html.mobile, html.mobile body { touch-action: none; -webkit-touch-callout: none;
 #tBase { position: absolute; width: 120px; height: 120px; margin: -60px 0 0 -60px; border-radius: 50%; border: 2px solid rgba(255,255,255,.18); background: rgba(255,255,255,.04); left: 110px; top: calc(100% - 110px); }
 #tBase.on { border-color: rgba(255,255,255,.4); }
 #tKnob { position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; margin: -26px 0 0 -26px; border-radius: 50%; background: rgba(255,255,255,.28); }
-#tBtns { position: absolute; right: calc(14px + env(safe-area-inset-right)); bottom: 14px; display: grid; grid-template-columns: repeat(3, auto); gap: 8px; align-items: end; justify-items: center; }
+#tBtns { position: absolute; right: calc(14px + env(safe-area-inset-right)); bottom: 14px; display: grid; grid-template-columns: repeat(4, auto); gap: 8px; align-items: end; justify-items: center; }
 #touch button { font: inherit; font-size: 13px; color: #eee; background: rgba(20,20,22,.55); border: 1px solid rgba(255,255,255,.25); border-radius: 50%; width: 58px; height: 58px; padding: 0; touch-action: none; -webkit-tap-highlight-color: transparent; }
 #touch button.sm { width: 52px; height: 52px; font-size: 11px; }
 #touch button.big { width: 76px; height: 76px; font-size: 20px; font-weight: 700; border-color: rgba(224,59,59,.8); }
 #touch button.on { background: rgba(255,255,255,.3); }
 #touch button.act { border-color: #9fd18f; color: #cfeec4; }
-#tBtns [data-b="sprint"] { grid-column: 2; } #tBtns [data-b="use"] { grid-column: 3; }
+#tBtns [data-b="crouch"] { grid-column: 2; } #tBtns [data-b="sprint"] { grid-column: 3; } #tBtns [data-b="use"] { grid-column: 4; }
 #tFly { position: absolute; left: 50%; bottom: calc(10px + env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; flex-direction: column; gap: 8px; }
 #rotate { display: none; }
 @media (orientation: portrait) { html.mobile #rotate { display: flex; position: fixed; inset: 0; z-index: 50; background: #050505; color: var(--ink); flex-direction: column; align-items: center; justify-content: center; gap: 12px; font-size: 18px; } html.mobile #rotate div { font-size: 48px; } }
@@ -196,11 +196,11 @@ html.pixel .card h1 { font-weight: 700; }
   <div id="sub"></div>
   <div id="sync" class="hidden"><div class="w">동시 작동 창</div><div class="n mono" id="syncN">00:20</div><div class="mono dim" id="syncL" style="font-size:13px">A ○ · B ○</div></div>
   <div id="deadBanner" class="hidden"><b>잔류자</b>괴물은 보이지 않는다. 팀원을 지켜보고 <span class="key">E</span>로 벽에 손자국을 남겨라.</div>
-  <div id="help" class="mono">WASD 이동 · Shift 달리기 · C 웅크리기<br>F 손전등 · 우클릭/Q 캠코더 · E 상호작용 · M 도면</div>
+  <div id="help" class="mono">WASD 이동 · Shift 달리기 · C 웅크리기<br>F 손전등 · 우클릭/Q 캠코더 · E 상호작용 · G 감지기 · M 도면</div>
   <div id="tags"></div>
 </div>
 
-<div id="map" class="hidden"><div class="paper"><h3>백야병원 3층 — 비상 대피 도면</h3><canvas id="mapC" width="800" height="420"></canvas><div class="note">※ 이 도면에는 현재 위치(▲)만 표시된다. 나머지는 기억해라.</div></div></div>
+<div id="map" class="hidden"><div class="paper"><h3>백야병원 3층 — 비상 대피 도면</h3><canvas id="mapC" width="800" height="420"></canvas><div class="note">※ 이 도면에는 현재 위치(▲)와 설치한 동작 감지기(●)만 표시된다. 감지기가 빨갛게 깜빡이면 그 근처에 괴물이 있다.</div></div></div>
 
 <div id="reset"><canvas id="resetC" width="160" height="90"></canvas><div class="big mono" id="resetBig">◀◀ LOOP 2</div><div class="small" id="resetSmall">처음으로 돌아왔다</div></div>
 

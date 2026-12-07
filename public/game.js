@@ -3,7 +3,7 @@ import { MAP, W, H, CELL, WALL_H, BASE_LOOP, ROOMS, tile, cellOf, center, find, 
 import * as S from './audio.js';
 import { PIXEL } from './style.js';
 import { M, Glow, tex } from './models.js';
-import { Mat, human, monster, animateWalk, locker, bed, desk, leverBox, rubble } from './chars.js';
+import { Mat, human, monster, animateWalk, locker, bed, desk, leverBox, rubble, sensorDevice } from './chars.js';
 import { PBR } from './pbr.js';
 import { buildArch, fixtureHousing } from './arch.js';
 const HD = !PIXEL;
@@ -82,7 +82,7 @@ function resize() {
 addEventListener('resize', resize); resize();
 
 // ---------------- 맵 생성 ----------------
-const world = { lockers: [], levers: {}, fixtures: [], fires: [], rubble: [], hands: [] };
+const world = { lockers: [], levers: {}, fixtures: [], fires: [], rubble: [], hands: [], sensors: new Map() };
 const wallMat = Mat({ tex: PBR.wall(), r: .8, bump: 1.6, env: .12 });
 const floorMat = Mat({ tex: PBR.floor([W, H]), r: .6, bump: .8, env: .35 });
 const ceilMat = Mat({ tex: PBR.ceil([W, H]), r: .9, bump: 1 });
@@ -214,6 +214,7 @@ function onMsg(m) {
     case 'hid': { if (m.id === me.id) { me.hidden = [m.x, m.y]; me.hideStart = performance.now(); me.hideLim = (m.lim || 20) * 1000; setLockerView(true); } const l = world.lockers.find(l => l.x === m.x && l.y === m.y); if (l) S.creak(l.wx, l.wz); break; }
     case 'unhid': if (m.forced) { const p = game.players.get(m.id); if (p && me.alive) S.slam(p.x, p.z); } break;
     case 'hand': addHand(m); break;
+    case 'sensors': onSensors(m); break;
     case 'escaped': if (m.id === me.id) { me.escaped = true; toast('탈출했다', '남은 팀원을 기다리는 중 — 자유 시점'); } else toast(`${nameOf(m.id)} 탈출`); break;
     case 'won': showWon(m); break;
     case 'toast': toast(m.msg); break;
@@ -324,6 +325,32 @@ function onLever(m) {
 function setLeverVisual(l, on) { l.g.userData.pivot.rotation.x = on ? .6 : -.5; l.g.userData.lamp.material.color.set(on ? 0x30ff60 : 0x801010); }
 function sparks(l) { const pl = new THREE.PointLight(0x9fd0ff, 8, 6); pl.position.set(l.wx, 1.6, l.wz); scene.add(pl); setTimeout(() => scene.remove(pl), 160); }
 
+// ---------------- 동작 감지기 ----------------
+const SENSOR_R = 7;
+function placeOf(x, z) {
+  const cx = cellOf(x), cy = cellOf(z);
+  const r = ROOMS.find(r => cx >= r.r[0] && cx <= r.r[2] && cy >= r.r[1] && cy <= r.r[3]);
+  if (r) return r.n;
+  return cy <= 7 ? '북측 복도' : cy >= 13 ? '남측 복도' : '복도';
+}
+function onSensors(m) {
+  const ids = new Set(m.list.map(s => s.id));
+  for (const [id, s] of world.sensors) if (!ids.has(id)) { scene.remove(s.g); world.sensors.delete(id); }
+  for (const d of m.list) {
+    let s = world.sensors.get(d.id);
+    if (!s) { const g = sensorDevice(); g.position.set(d.x, 0, d.z); g.rotation.y = Math.random() * 6; scene.add(g); s = { g }; world.sensors.set(d.id, s); }
+    s.d = d; if (d.on && !s.since) s.since = performance.now(); if (!d.on) s.since = 0;
+  }
+  if (m.placed === me.id) { S.sensorPlace(); toast('동작 감지기 설치', `괴물이 7m 안에 오면 도면(M)에 빨갛게 뜬다 · 남은 개수 ${m.left}`); }
+  else if (m.placed) S.sensorPlace();
+  if (m.trip) { const d = m.list.find(s => s.id === m.trip); if (d) { S.sensorBeep(); showSub(`📡 감지기 반응 — ${placeOf(d.x, d.z)} 근처에 무언가 있다`, 4); } }
+}
+function placeSensor() {
+  if (!me.alive || me.escaped) return;
+  if (me.hidden) { toast('', '사물함 안에서는 설치할 수 없다'); return; }
+  send({ t: 'sensor' });
+}
+
 // ---------------- 월드 상태 변화 ----------------
 function resetWorld() {
   applyFire(false);
@@ -331,6 +358,7 @@ function resetWorld() {
   const e = world.exit; e.door.position.z = center(e.y); e.outside.visible = false; e.out.intensity = 0;
   for (const l of Object.values(world.levers)) setLeverVisual(l, false);
   for (const h of world.hands) scene.remove(h); world.hands = [];
+  for (const s of world.sensors.values()) scene.remove(s.g); world.sensors.clear();
   S.setLevel('rain', 0);
   for (const s of sootable) s.color.set(0xffffff);
 }
@@ -388,6 +416,7 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyC') me.crouch = !me.crouch;
   if (e.code === 'KeyQ') me.cam = !me.cam;
   if (e.code === 'KeyE') interact();
+  if (e.code === 'KeyG') placeSensor();
   if (e.code === 'KeyM') $('map').classList.toggle('hidden', false), drawMap();
   if (e.code === 'BracketRight' && net.dev) send({ t: 'dev', skip: 30 });
   if (e.code === 'Backslash' && net.dev) send({ t: 'dev', loop: 1 });
@@ -528,6 +557,16 @@ function drawMap() {
   for (const [k, l] of Object.entries(world.levers)) x.fillText('⚡' + k, center(l.x) / CELL * s, center(l.y) / CELL * s + 5);
   x.fillStyle = '#108040'; x.fillText('▶', 39.5 * s, 10.5 * s + 5); x.fillText('EXIT', 35 * s, 12.2 * s);
   x.fillStyle = '#7a6a50'; x.font = '11px sans-serif'; x.fillText('승강기', 13.5 * s, 4.5 * s + 4);
+  // 동작 감지기
+  const blink = Math.floor(performance.now() / 250) % 2;
+  for (const { d } of world.sensors.values()) {
+    const sx = d.x / CELL * s, sz = d.z / CELL * s, rr = SENSOR_R / CELL * s;
+    x.beginPath(); x.arc(sx, sz, rr, 0, Math.PI * 2);
+    x.fillStyle = d.on ? (blink ? 'rgba(220,20,20,.45)' : 'rgba(220,20,20,.25)') : 'rgba(30,110,60,.1)'; x.fill();
+    x.strokeStyle = d.on ? '#c01010' : 'rgba(30,110,60,.5)'; x.setLineDash(d.on ? [] : [4, 4]); x.lineWidth = d.on ? 2.5 : 1; x.stroke(); x.setLineDash([]); x.lineWidth = 1;
+    x.beginPath(); x.arc(sx, sz, 5, 0, Math.PI * 2); x.fillStyle = d.on ? '#ff2020' : '#1e6e3c'; x.fill(); x.strokeStyle = '#000'; x.stroke();
+    if (d.on) { x.fillStyle = '#c01010'; x.font = 'bold 13px sans-serif'; x.fillText('! 감지', sx, sz - rr - 4); }
+  }
   // 내 위치
   const px = me.x / CELL * s, pz = me.z / CELL * s;
   x.save(); x.translate(px, pz); x.rotate(-me.yaw + Math.PI); x.fillStyle = me.color; x.strokeStyle = '#000'; x.beginPath(); x.moveTo(0, 8); x.lineTo(6, -6); x.lineTo(-6, -6); x.closePath(); x.fill(); x.stroke(); x.restore();
@@ -713,6 +752,11 @@ function loop(now) {
   if (frame % 2 === 0) noiseCanvas(grain, 320, 180);
   if ($('reset').classList.contains('on')) noiseCanvas(resetC, 160, 90);
   if (!$('map').classList.contains('hidden')) drawMap();
+  for (const { g, d } of world.sensors.values()) {
+    const b = d.on ? Math.floor(now / 160) % 2 : (now % 2000) < 120;
+    g.userData.led.material.color.set(d.on ? (b ? 0xff2020 : 0x300000) : (b ? 0x30ff60 : 0x082010));
+    g.userData.glow.intensity = d.on && b ? 1.5 : 0;
+  }
 
   draw();
 }
@@ -727,6 +771,6 @@ function showWon(m) {
 }
 
 // 테스트 훅
-window.__g = { interact, drawMap, MOBILE, jump, me, game, send, keys, camera, mon, world, toast, onMsg, get locked() { return locked; } };
+window.__g = { interact, placeSensor, drawMap, MOBILE, jump, me, game, send, keys, camera, mon, world, toast, onMsg, get locked() { return locked; } };
 
 if (MOBILE) import('./touch.js');
