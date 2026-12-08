@@ -9,14 +9,15 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { spawn } from 'node:child_process';
-import { MAP, W, H, CELL, BASE_LOOP, EVENTS, tile, cellOf, center, find, solid, burning, slide, lineOfSight, COLORS } from './shared/map.js';
+import { W, H, CELL, BASE_LOOP, FLOORS, setFloor, tile, cellOf, center, find, solid, burning, slide, lineOfSight, isHideSpot, COLORS } from './shared/map.js';
+import * as MAPMOD from './shared/map.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = +process.env.PORT || 3000;
 const LOOP = +process.env.LOOP || BASE_LOOP;
 const DEV = !!process.env.DEV;
 const K = LOOP / BASE_LOOP;
-const T = Object.fromEntries(Object.entries(EVENTS).map(([k, v]) => [k, v * K]));
+let T = {};
 const TICK = 1 / 20;
 const HIDE_MAX = +process.env.HIDE_MAX || 20;   // 사물함에 연속으로 숨을 수 있는 시간(초)
 const HIDE_CD = 6;
@@ -60,11 +61,22 @@ const G = {
 };
 let mon, mim;
 
-const SPAWNS = find('S').map(([x, y]) => [center(x), center(y)]);
-const MSPAWN = find('M')[0];
-const LEVERS = { A: find('A')[0], B: find('B')[0] };
-const FLOOR = []; for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (!solid(x, y, {}) && tile(x, y) !== 'C' && tile(x, y) !== 'F' && tile(x, y) !== 'E') FLOOR.push([x, y]);
-const ROOM_SPOTS = FLOOR.filter(([x, y]) => (x + y * 3) % 7 === 0);
+let SPAWNS, MSPAWN, LEVERS, PANEL, FUSES, ROOM_SPOTS, FL;
+// 층 불러오기: 맵, 이벤트 시각, 주요 위치
+function loadFloor(i) {
+  setFloor(i); FL = MAPMOD.FLOOR; G.floor = MAPMOD.FLOOR_I;
+  T = Object.fromEntries(Object.entries(FL.events).map(([k, v]) => [k, v * K]));
+  SPAWNS = find('S').map(([x, y]) => [center(x), center(y)]);
+  MSPAWN = find('M')[0];
+  LEVERS = { A: find('A')[0], B: find('B')[0] };
+  PANEL = find('V')[0]; FUSES = find('K');
+  const walk = []; for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (!solid(x, y, {}) && !'CFE'.includes(tile(x, y))) walk.push([x, y]);
+  ROOM_SPOTS = walk.filter(([x, y]) => (x + y * 3) % 7 === 0);
+  learn.heat.fill(0); learn.lockerUse.clear(); learn.tracks = [];
+}
+const START_FLOOR = +process.env.FLOOR || 0;
+const MAX_HP = 2;
+loadFloor(START_FLOOR);
 
 const rnd = (a = 0, b = 1) => a + Math.random() * (b - a);
 const pick = a => a[Math.floor(Math.random() * a.length)];
@@ -105,7 +117,7 @@ function newMonster() {
   return { x: center(MSPAWN[0]), z: center(MSPAWN[1]), ry: Math.PI, state: 'sleep', goal: null, path: null, repath: 0,
     moving: false, wait: 0, target: null, lastKnown: null, searchT: 0, ambushUntil: 0, checkLocker: null, roar: 0 };
 }
-const monSpeed = s => ({ patrol: 1.9, investigate: 2.9, search: 2.2, chase: Math.min(5.0, 4.3 + 0.12 * (G.loop - 1)), locker: 3.2 })[s] ?? 0;
+const monSpeed = s => ({ patrol: 1.9, investigate: 2.9, search: 2.2, chase: Math.min(5.0, 4.3 + 0.12 * (G.loop - 1) + 0.1 * G.floor + (G.st.rage ? 0.25 : 0)), locker: 3.2 })[s] ?? 0;
 
 function setGoal(m, x, y) {
   const [gx, gy] = nearestWalkable(x, y);
@@ -188,6 +200,19 @@ function perceive(m) {
   return { seen, heard };
 }
 
+// 괴물에게 잡힘: 첫 번째는 부상(밀려나고 괴물이 잠깐 멈춤), 두 번째는 사망
+function hurtPlayer(p, by, from) {
+  if (!p.alive || G.t < (p.invuln ?? 0)) return false;
+  p.hp = (p.hp ?? MAX_HP) - 1;
+  if (p.hp <= 0) { killPlayer(p, by); return true; }
+  p.invuln = G.t + 3;
+  const dx = p.x - from.x, dz = p.z - from.z, d = Math.hypot(dx, dz) || 1;
+  const [nx, nz] = slide(p.x, p.z, dx / d * 1.6, dz / d * 1.6, 0.32, G.st);
+  p.x = nx; p.z = nz;
+  send(p, { t: 'hurt', hp: p.hp, by, x: nx, z: nz });
+  broadcast({ t: 'hurtFx', id: p.id, x: nx, z: nz });
+  return true;
+}
 function killPlayer(p, by) {
   if (!p.alive) return;
   p.alive = false; p.hidden = null; p.deathT = G.t;
@@ -235,7 +260,10 @@ function updateMonster(dt) {
         const k = m.checkLocker.join(',');
         const victim = [...players.values()].find(p => p.hidden && p.hidden.join(',') === k && p.alive);
         broadcast({ t: 'locker', x: m.checkLocker[0], y: m.checkLocker[1], hit: !!victim });
-        if (victim) { killPlayer(victim, 'locker'); m.wait = 3; }
+        if (victim) {
+          const [hx, hy] = victim.hidden; unhide(victim);
+          hurtPlayer(victim, tile(hx, hy) === 'b' ? 'bed' : 'locker', m); m.wait = 3;
+        }
         else m.wait = 1.2;
         m.state = 'idle'; m.checkLocker = null;
       }
@@ -251,7 +279,11 @@ function updateMonster(dt) {
   // 접촉 = 사망
   for (const p of players.values()) {
     if (!inside(p) || p.hidden) continue;
-    if (dist(m, p) < 1.05) { killPlayer(p, 'monster'); m.wait = 2.5; m.state = 'idle'; m.target = null; }
+    if (dist(m, p) < 1.05 && G.t >= (p.invuln ?? 0)) {
+      hurtPlayer(p, 'monster', m);
+      m.wait = p.alive ? 2.2 : 2.5; m.state = p.alive ? 'search' : 'idle'; m.searchT = 4; m.target = null;
+      if (p.alive) broadcast({ t: 'event', e: 'roar' });
+    }
   }
 }
 
@@ -286,7 +318,7 @@ function updateMimic(dt) {
     if (best) {
       const dx = best.x - m.x, dz = best.z - m.z, d = Math.hypot(dx, dz);
       [m.x, m.z] = slide(m.x, m.z, dx / d * 4.1 * dt, dz / d * 4.1 * dt, 0.3, G.st); m.ry = Math.atan2(dx, dz); m.moving = true;
-      if (d < 1.0) { killPlayer(best, 'mimic'); m.gone = true; }
+      if (d < 1.0) { hurtPlayer(best, 'mimic', m); m.gone = true; }
     }
     if (m.huntT <= 0) m.gone = true;
   }
@@ -297,18 +329,19 @@ function spawnPlayers() {
   let i = 0;
   for (const p of players.values()) {
     const [x, z] = SPAWNS[i++ % SPAWNS.length];
-    Object.assign(p, { x, z, ry: Math.PI / 2, alive: true, escaped: false, hidden: null, seenHiding: false, burn: 0, noise: 0, hands: 0, sensors: 0 });
+    Object.assign(p, { x, z, ry: Math.PI / 2, alive: true, escaped: false, hidden: null, seenHiding: false, burn: 0, noise: 0, hands: 0, sensors: 0, hp: MAX_HP, invuln: 0 });
   }
 }
 function startLoop(fresh) {
-  if (fresh) { G.loop = 1; learn.heat.fill(0); learn.lockerUse.clear(); learn.tracks = []; }
+  if (fresh) { G.loop = 1; loadFloor(START_FLOOR); }
   G.t = 0; G.st = {}; G.levers = {}; G.synced = false; G.fired = new Set(); G.hands = []; G.resetAt = 0;
   G.sensors = []; G.curTracks = {}; G.curHeat.fill(0); G.curLockers = new Map(); G.recT = 0; G.noiseEvent = null;
   G.phase = 'run';
+  if (FL.kind === 'fuses') { G.st.fuses = FUSES.map(() => 0); G.st.fuseIn = 0; }
   mon = newMonster(); mim = null;
   spawnPlayers();
   const ghosts = learn.tracks[G.loop - 1] ?? null;
-  broadcast({ t: 'loop', loop: G.loop, len: LOOP, T, ghosts, spawns: Object.fromEntries([...players.values()].map(p => [p.id, [p.x, p.z, p.ry]])) });
+  broadcast({ t: 'loop', floor: G.floor, loop: G.loop, len: LOOP, T, ghosts, spawns: Object.fromEntries([...players.values()].map(p => [p.id, [p.x, p.z, p.ry]])) });
 }
 function endLoop() {
   learn.tracks[G.loop] = G.curTracks;
@@ -328,16 +361,27 @@ function fireEvent(name) {
       break;
     case 'sprinkler': G.st.sprinkled = true; break;
     case 'exitOpen':
+      if (FL.kind !== 'levers') return;
       if (G.synced) G.st.exitOpen = true;
       broadcast({ t: 'event', e: G.synced ? 'exitOpen' : 'exitFail' });
       return;
+    case 'blackout': G.st.blackout = true; break;
+    case 'blackoutEnd': G.st.blackout = false; break;
   }
   broadcast({ t: 'event', e: name });
 }
 
 function pullLever(p, which) {
-  const [lx, ly] = LEVERS[which];
-  if (!inside(p) || Math.hypot(center(lx) - p.x, center(ly) - p.z) > 2.4) return;
+  const [lx, ly] = LEVERS[which] ?? [];
+  if (lx == null || !inside(p) || Math.hypot(center(lx) - p.x, center(ly) - p.z) > CELL + 0.9) return;
+  if (FL.kind === 'shutter') {
+    if (G.st.exitAt) return;
+    G.st.exitAt = G.t + FL.shutterWait; G.st.rage = true; G.levers.A = G.t;
+    G.noiseEvent = { x: center(lx), z: center(ly) };
+    mon.state = 'investigate'; setGoal(mon, lx, ly + 1); mon.wait = 0;
+    broadcast({ t: 'lever', which, ok: true, by: p.id, shutter: true }); broadcast({ t: 'event', e: 'shutter' });
+    return;
+  }
   if (G.levers[which] != null) return;
   const inWindow = G.t >= T.syncOpen && G.t <= T.syncClose;
   G.noiseEvent = { x: center(lx), z: center(ly) };
@@ -370,7 +414,8 @@ function tick() {
   if (G.phase !== 'run') return;
   if (G.paused) { snapshot(); return; }
   G.t += TICK;
-  for (const [name, at] of Object.entries(T)) if (G.t >= at && ['fire', 'collapse', 'sprinkler', 'exitOpen', 'elevator', 'broadcast'].includes(name)) fireEvent(name);
+  for (const [name, at] of Object.entries(T)) if (G.t >= at && !['monsterWake', 'syncOpen', 'syncClose'].includes(name)) fireEvent(name);
+  if (G.st.exitAt && !G.st.exitOpen && G.t >= G.st.exitAt) { G.st.exitOpen = true; broadcast({ t: 'event', e: 'exitOpen' }); }
   // 동시 작동 창이 닫혔는데 실패 → 레버 원위치
   if (G.t > T.syncClose && !G.synced && Object.keys(G.levers).length && !G.fired.has('syncFail')) { G.fired.add('syncFail'); G.levers = {}; broadcast({ t: 'event', e: 'syncFail' }); }
 
@@ -381,7 +426,7 @@ function tick() {
     // 화재
     if (burning(cellOf(p.x), cellOf(p.z), G.st)) { p.burn += TICK; if (p.burn > 0.7) killPlayer(p, 'fire'); } else p.burn = Math.max(0, p.burn - TICK);
     // 탈출
-    if (G.st.exitOpen && tile(cellOf(p.x), cellOf(p.z)) === 'E') { p.escaped = true; broadcast({ t: 'escaped', id: p.id }); }
+    if (G.st.exitOpen && tile(cellOf(p.x), cellOf(p.z)) === 'E') { p.escaped = true; p.hidden = null; broadcast({ t: 'escaped', id: p.id }); }
     // 학습 데이터
     if (p.alive) G.curHeat[cellOf(p.z) * W + cellOf(p.x)] += TICK;
   }
@@ -400,7 +445,11 @@ function tick() {
   // 종료 판정
   const all = [...players.values()];
   if (all.length && !all.some(inside)) {
-    if (all.some(p => p.escaped)) { G.phase = 'won'; broadcast({ t: 'won', loop: G.loop, time: G.t, escaped: all.filter(p => p.escaped).map(p => p.id) }); return; }
+    if (all.some(p => p.escaped)) {
+      const escaped = all.filter(p => p.escaped).map(p => p.id);
+      if (G.floor < FLOORS.length - 1) { nextFloor(escaped); return; }
+      G.phase = 'won'; broadcast({ t: 'won', loop: G.loop, time: G.t, escaped, floor: G.floor }); return;
+    }
     if (!G.resetAt) G.resetAt = G.t + 3;
   }
   if (G.t >= LOOP || (G.resetAt && G.t >= G.resetAt)) { endLoop(); return; }
@@ -408,10 +457,16 @@ function tick() {
   snapshot();
 }
 
+// 다음 층으로: 3초 동안 이동 연출 후 새 층에서 LOOP 1
+function nextFloor(escaped) {
+  G.phase = 'travel';
+  broadcast({ t: 'chapterEnd', floor: G.floor, escaped, msg: FL.exitTo });
+  setTimeout(() => { loadFloor(G.floor + 1); G.loop = 1; startLoop(false); }, 4500);
+}
 function snapshot() {
   broadcast({
     t: 's', time: +G.t.toFixed(2), loop: G.loop, st: G.st, levers: G.levers, synced: G.synced,
-    players: [...players.values()].map(p => ({ id: p.id, x: +p.x.toFixed(2), z: +p.z.toFixed(2), ry: +p.ry.toFixed(2), cr: p.crouch ? 1 : 0, fl: p.flash ? 1 : 0, al: p.alive ? 1 : 0, es: p.escaped ? 1 : 0, hd: p.hidden, cm: p.cam ? 1 : 0 })),
+    players: [...players.values()].map(p => ({ id: p.id, hp: p.hp ?? MAX_HP, x: +p.x.toFixed(2), z: +p.z.toFixed(2), ry: +p.ry.toFixed(2), cr: p.crouch ? 1 : 0, fl: p.flash ? 1 : 0, al: p.alive ? 1 : 0, es: p.escaped ? 1 : 0, hd: p.hidden, cm: p.cam ? 1 : 0 })),
     mon: { x: +mon.x.toFixed(2), z: +mon.z.toFixed(2), ry: +mon.ry.toFixed(2), s: mon.state, mv: mon.moving ? 1 : 0, sp: +monSpeed(mon.state).toFixed(1) },
     mim: mim && !mim.gone ? { x: +mim.x.toFixed(2), z: +mim.z.toFixed(2), ry: +mim.ry.toFixed(2), pid: mim.pid, name: mim.name, color: mim.color, mode: mim.mode, mv: mim.moving ? 1 : 0 } : null,
   });
@@ -435,7 +490,7 @@ wss.on('connection', ws => {
       players.set(p.id, p);
       send(p, { t: 'welcome', id: p.id, color: p.color, dev: DEV, len: LOOP, T, lan: lanIPs().map(ip => `${ip}:${PORT}`), online: onlineURL });
       if (G.phase === 'run') {
-        const [x, z] = SPAWNS[p.id % SPAWNS.length]; Object.assign(p, { x, z, ry: Math.PI / 2, alive: true, escaped: false, hidden: null, burn: 0, hands: 0, sensors: 0 });
+        const [x, z] = SPAWNS[p.id % SPAWNS.length]; Object.assign(p, { x, z, ry: Math.PI / 2, alive: true, escaped: false, hidden: null, burn: 0, hands: 0, sensors: 0, hp: MAX_HP, invuln: 0 });
         send(p, { t: 'loop', loop: G.loop, len: LOOP, T, ghosts: learn.tracks[G.loop - 1] ?? null, spawns: { [p.id]: [x, z, p.ry] }, late: true });
         for (const h of G.hands) send(p, { t: 'hand', ...h });
         send(p, { t: 'sensors', list: sensorList() });
@@ -445,7 +500,7 @@ wss.on('connection', ws => {
     }
     if (!p.joined) return;
     switch (m.t) {
-      case 'start': if (G.phase !== 'run') startLoop(true); lobbyState(); break;
+      case 'start': if (G.phase === 'lobby' || G.phase === 'won') startLoop(true); lobbyState(); break;
       case 'p':
         if (p.hidden && p.alive) break;
         if ([m.x, m.z, m.ry].every(Number.isFinite)) { p.x = m.x; p.z = m.z; p.ry = m.ry; }
@@ -454,18 +509,37 @@ wss.on('connection', ws => {
       case 'hide': {
         if (!inside(p) || p.hidden) break;
         const [lx, ly] = [m.x | 0, m.y | 0];
-        if (tile(lx, ly) !== 'L' || Math.hypot(center(lx) - p.x, center(ly) - p.z) > 2.3) break;
+        const spot = tile(lx, ly);
+        if (!isHideSpot(spot) || Math.hypot(center(lx) - p.x, center(ly) - p.z) > CELL + 0.9) break;
+        if (spot === 'b' && !p.crouch) { send(p, { t: 'toast', msg: '웅크려야(C) 침대 밑으로 들어갈 수 있다.' }); break; }
         if ([...players.values()].some(q => q.hidden && q.hidden[0] === lx && q.hidden[1] === ly)) { send(p, { t: 'toast', msg: '이미 누가 들어가 있다.' }); break; }
         if (G.t < (p.hideCD ?? -1)) { send(p, { t: 'toast', msg: `아직 숨이 차다. ${Math.ceil(p.hideCD - G.t)}초 뒤에 다시 숨을 수 있다.` }); break; }
         p.hidden = [lx, ly]; p.hideT = G.t;
         // 괴물이 보고 있었다면 들킨다
         p.seenHiding = G.t >= T.monsterWake && dist(mon, p) < 8 && lineOfSight(mon.x, mon.z, p.x, p.z, G.st) && (mon.state === 'chase' || angDiff(Math.atan2(p.x - mon.x, p.z - mon.z), mon.ry) < 1.1);
         const k = lx + ',' + ly; G.curLockers.set(k, (G.curLockers.get(k) ?? 0) + 1);
-        broadcast({ t: 'hid', id: p.id, x: lx, y: ly, lim: HIDE_MAX });
+        broadcast({ t: 'hid', id: p.id, x: lx, y: ly, lim: HIDE_MAX, bed: spot === 'b' });
         break;
       }
       case 'unhide': unhide(p); break;
       case 'lever': if (m.which === 'A' || m.which === 'B') pullLever(p, m.which); break;
+      case 'pick': {     // 퓨즈 줍기
+        if (!inside(p) || FL.kind !== 'fuses') break;
+        const i = m.i | 0, f = FUSES[i]; if (!f || G.st.fuses[i]) break;
+        if (Math.hypot(center(f[0]) - p.x, center(f[1]) - p.z) > CELL) break;
+        G.st.fuses[i] = p.id; broadcast({ t: 'fuse', i, by: p.id, got: G.st.fuses.filter(Boolean).length - G.st.fuseIn, total: FUSES.length });
+        break;
+      }
+      case 'panel': {    // 퓨즈 끼우기
+        if (!inside(p) || FL.kind !== 'fuses' || !PANEL || G.st.exitAt) break;
+        if (Math.hypot(center(PANEL[0]) - p.x, center(PANEL[1]) - p.z) > CELL + 0.9) break;
+        const have = G.st.fuses.filter(Boolean).length;
+        if (have <= G.st.fuseIn) { send(p, { t: 'toast', msg: `퓨즈가 없다. (${G.st.fuseIn}/${FUSES.length})` }); break; }
+        G.st.fuseIn = have; G.noiseEvent = { x: center(PANEL[0]), z: center(PANEL[1]) };
+        if (have >= FUSES.length) { G.st.exitAt = G.t + FL.elevWait; broadcast({ t: 'event', e: 'elevCall' }); }
+        broadcast({ t: 'panel', by: p.id, n: have, total: FUSES.length });
+        break;
+      }
       case 'sensor': {
         if (!inside(p) || p.hidden) break;
         if ((p.sensors ?? 0) >= SENSOR_MAX) { send(p, { t: 'toast', msg: `감지기는 루프마다 ${SENSOR_MAX}개까지만 설치할 수 있다.` }); break; }
@@ -484,6 +558,8 @@ wss.on('connection', ws => {
         if (!DEV || G.phase !== 'run') break;
         if (m.skip) G.t = Math.min(LOOP - 0.5, G.t + m.skip);
         if (m.loop) endLoop();
+        if (m.floor != null) { loadFloor(+m.floor); G.loop = 1; startLoop(false); }
+        if (m.win) { for (const q of players.values()) if (inside(q)) { q.escaped = true; } }
         if (m.pause !== undefined) G.paused = !!m.pause;
         if (Array.isArray(m.mon)) { mon.x = +m.mon[0]; mon.z = +m.mon[1]; mon.ry = +m.mon[2]; mon.state = 'idle'; mon.wait = +(m.mon[3] ?? 0); }
         break;

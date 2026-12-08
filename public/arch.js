@@ -1,14 +1,12 @@
 // 건축 디테일: 걸레받이, 복도 손잡이, 문틀/상인방, 천장 배관, 형광등 갓, 실명판.
 import * as THREE from '/lib/three.module.js';
 import { RoundedBoxGeometry } from '/jsm/geometries/RoundedBoxGeometry.js';
-import { W, H, CELL, WALL_H, ROOMS, tile, center } from '/shared/map.js';
+import { W, H, CELL, WALL_H, ROOMS, FLOOR, tile, center } from '/shared/map.js';
 import { Mat } from './chars.js';
 import { PBR } from './pbr.js';
 
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const open = (x, y) => x >= 0 && y >= 0 && x < W && y < H && tile(x, y) !== '#';
-const DOOR_ROWS = [4, 7, 13, 16];
-const CORR = [5, 6, 14, 15];
 
 function instanced(geo, mat, list, shadow = false) {
   const m = new THREE.InstancedMesh(geo, mat, list.length), o = new THREE.Object3D();
@@ -17,6 +15,8 @@ function instanced(geo, mat, list, shadow = false) {
 }
 
 export function buildArch(scene, signTex) {
+  const CORR = FLOOR.corr.flatMap(([a, b]) => [a, b]);
+  const DOOR_ROWS = FLOOR.doorRows ?? FLOOR.corr.flatMap(([a, b]) => [a - 1, b + 1]);
   const skirt = [], rails = [], brackets = [], lintels = [];
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     if (tile(x, y) !== '#') continue;
@@ -58,22 +58,28 @@ export function buildArch(scene, signTex) {
 
   // 천장 배관: 복도 따라 두 줄 + 클램프
   const pipeM = Mat({ tex: PBR.metal([110, 108, 100]), m: .6, r: .45, env: .3, bump: .6 });
-  for (const z of [5 * CELL + .35, 15 * CELL + CELL * 1 - .35]) for (const [r, dz, y] of [[.07, 0, WALL_H - .18], [.045, .22, WALL_H - .14]]) {
-    const p = new THREE.Mesh(new THREE.CylinderGeometry(r, r, (W - 2) * CELL, 20, 1), pipeM); p.rotation.z = Math.PI / 2; p.position.set(W * CELL / 2, y, z + dz); p.castShadow = true; scene.add(p);
-  }
   const clamps = [];
-  for (let x = 2; x < W - 1; x += 2) for (const z of [5 * CELL + .35, 15 * CELL + CELL - .35]) clamps.push([x * CELL, WALL_H - .18, z]);
+  for (const [ra] of FLOOR.corr) {
+    const z = ra * CELL + .35;
+    for (const [r, dz, y] of [[.07, 0, WALL_H - .18], [.045, .22, WALL_H - .14]]) {
+      const p = new THREE.Mesh(new THREE.CylinderGeometry(r, r, (W - 2) * CELL, 20, 1), pipeM); p.rotation.z = Math.PI / 2; p.position.set(W * CELL / 2, y, z + dz); p.castShadow = true; scene.add(p);
+    }
+    for (let x = 2; x < W - 1; x += 2) clamps.push([x * CELL, WALL_H - .18, z]);
+  }
   const cg = new THREE.TorusGeometry(.078, .012, 8, 20); cg.rotateY(Math.PI / 2);
-  scene.add(instanced(cg, steel, clamps));
+  if (clamps.length) scene.add(instanced(cg, steel, clamps));
   // 실명판
   for (const r of ROOMS) {
-    const top = r.r[1] < 5, bot = r.r[1] > 13; if (!top && !bot) continue;
-    const row = top ? 4 : 16; let dx = -1;
-    for (let x = r.r[0]; x <= r.r[2]; x++) if (open(x, row)) { dx = x; break; }
-    if (dx < 0) continue;
-    const z = top ? 5 * CELL + .02 : 16 * CELL - .02;
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(.9, .24), new THREE.MeshStandardMaterial({ map: signTex(r.n), roughness: .5, envMapIntensity: .2 }));
-    m.position.set(center(dx) + 1.55, 1.75, z); if (!top) { m.rotation.y = Math.PI; m.position.x = center(dx) - 1.55; } scene.add(m);
+    for (const [row, side] of [[r.r[1] - 1, -1], [r.r[3] + 1, 1]]) {
+      if (!CORR.includes(row + side)) continue;
+      let dx = -1; for (let x = r.r[0]; x <= r.r[2]; x++) if (open(x, row)) { dx = x; break; }
+      if (dx < 0) continue;
+      const z = side < 0 ? row * CELL - .02 : (row + 1) * CELL + .02;
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(.9, .24), new THREE.MeshStandardMaterial({ map: signTex(r.n), roughness: .5, envMapIntensity: .2 }));
+      const off = open(dx + 1, row) ? -1.6 : 1.6;
+      m.position.set(center(dx) + off, 1.75, z); if (side < 0) m.rotation.y = Math.PI; scene.add(m);
+      break;
+    }
   }
 }
 

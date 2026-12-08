@@ -1,5 +1,5 @@
 import * as THREE from '/lib/three.module.js';
-import { MAP, W, H, CELL, WALL_H, BASE_LOOP, ROOMS, tile, cellOf, center, find, solid, slide, lineOfSight, fmt } from '/shared/map.js';
+import { MAP, W, H, CELL, WALL_H, BASE_LOOP, ROOMS, FLOOR, FLOOR_I, FLOORS, ENDING, setFloor, tile, cellOf, center, find, solid, slide, lineOfSight, fmt, isHideSpot } from '/shared/map.js';
 import * as S from './audio.js';
 import { PIXEL } from './style.js';
 import { M, Glow, tex } from './models.js';
@@ -81,13 +81,31 @@ function resize() {
 }
 addEventListener('resize', resize); resize();
 
-// ---------------- 맵 생성 ----------------
-const world = { lockers: [], levers: {}, fixtures: [], fires: [], rubble: [], hands: [], sensors: new Map() };
+// ---------------- 맵 생성 (층마다 다시 만든다) ----------------
+const world = { lockers: [], beds: [], levers: {}, fixtures: [], fires: [], rubble: [], hands: [], sensors: new Map(), notes: [], fuses: [], panel: null, exit: null };
 const wallMat = Mat({ tex: PBR.wall(), r: .8, bump: 1.6, env: .12 });
 const floorMat = Mat({ tex: PBR.floor([W, H]), r: .6, bump: .8, env: .35 });
 const ceilMat = Mat({ tex: PBR.ceil([W, H]), r: .9, bump: 1 });
 const sootable = [wallMat, floorMat, ceilMat];
-{
+const level = new THREE.Group(); scene.add(level);
+const DIRS = [[0, 1], [0, -1], [1, 0], [-1, 0]];
+const facingOf = (x, y) => { for (const [dx, dy] of DIRS) if (!solid(x + dx, y + dy, {}) || tile(x + dx, y + dy) === 'C' || tile(x + dx, y + dy) === 'F') return [dx, dy]; return [0, 1]; };
+const yawOf = ([dx, dy]) => Math.atan2(dx, dy);
+const inRect = (x, y, [a, b, c, d]) => x >= a && x <= c && y >= b && y <= d;
+const LEVER_LABEL = { 0: { A: 'A · 발전실', B: 'B · 배전실' }, 2: { A: '정문 셔터 스위치' } };
+let builtFloor = -1;
+world.fireLight = new THREE.PointLight(0xff6a20, 0, 14, 1.6); scene.add(world.fireLight);
+world.lightPool = Array.from({ length: 8 }, () => { const l = new THREE.PointLight(0xdfeaff, 0, 12, 1.5); scene.add(l); return l; });
+const paperTex = (() => { const c = document.createElement('canvas'); c.width = 128; c.height = 160; const x = c.getContext('2d'); x.fillStyle = '#e8e2cf'; x.fillRect(0, 0, 128, 160); x.strokeStyle = 'rgba(40,30,20,.55)'; for (let i = 0; i < 12; i++) { x.beginPath(); x.moveTo(12, 20 + i * 11); x.lineTo(12 + 60 + Math.random() * 44, 20 + i * 11); x.stroke(); } x.fillStyle = 'rgba(120,60,30,.25)'; x.beginPath(); x.arc(90, 120, 22, 0, 7); x.fill(); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; })();
+
+function buildWorld() {
+  if (builtFloor === FLOOR_I) return;
+  builtFloor = FLOOR_I;
+  level.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+  level.clear();
+  Object.assign(world, { lockers: [], beds: [], levers: {}, fixtures: [], fires: [], rubble: [], notes: [], fuses: [], panel: null, exit: null });
+  for (const s of world.sensors.values()) scene.remove(s.g); world.sensors.clear();
+  const add = o => { level.add(o); return o; };
   const cells = [];
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     if (tile(x, y) !== '#') continue;
@@ -97,69 +115,90 @@ const sootable = [wallMat, floorMat, ceilMat];
   const walls = new THREE.InstancedMesh(new THREE.BoxGeometry(CELL, WALL_H, CELL), wallMat, cells.length);
   const m4 = new THREE.Matrix4();
   cells.forEach(([x, y], i) => walls.setMatrixAt(i, m4.makeTranslation(center(x), WALL_H / 2, center(y))));
-  walls.castShadow = walls.receiveShadow = true; scene.add(walls); world.walls = walls;
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(W * CELL, H * CELL), floorMat); floor.rotation.x = -Math.PI / 2; floor.position.set(W * CELL / 2, 0, H * CELL / 2); floor.receiveShadow = true; scene.add(floor);
-  const ceil = new THREE.Mesh(new THREE.PlaneGeometry(W * CELL, H * CELL), ceilMat); ceil.rotation.x = Math.PI / 2; ceil.position.set(W * CELL / 2, WALL_H, H * CELL / 2); scene.add(ceil);
-}
-const DIRS = [[0, 1], [0, -1], [1, 0], [-1, 0]];
-const facingOf = (x, y) => { for (const [dx, dy] of DIRS) if (!solid(x + dx, y + dy, {}) || tile(x + dx, y + dy) === 'C' || tile(x + dx, y + dy) === 'F') return [dx, dy]; return [0, 1]; };
-const yawOf = ([dx, dy]) => Math.atan2(dx, dy);
-const inRect = (x, y, [a, b, c, d]) => x >= a && x <= c && y >= b && y <= d;
-for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-  const t = tile(x, y), cx = center(x), cz = center(y);
-  if (t === 'L') {
-    const f = facingOf(x, y), g = locker(); g.position.set(cx - f[0] * .3, 0, cz - f[1] * .3); g.rotation.y = yawOf(f); scene.add(g);
-    world.lockers.push({ x, y, f, g, wx: cx, wz: cz });
-  } else if (t === 'b') {
-    const g = inRect(x, y, [14, 8, 23, 12]) ? desk() : bed();
-    const f = facingOf(x, y); g.position.set(cx, 0, cz); g.rotation.y = yawOf(f) + (Math.random() < .5 ? 0 : Math.PI / 2) + (Math.random() - .5) * .25; scene.add(g);
-  } else if (t === 'A' || t === 'B') {
-    const f = facingOf(x, y), lb = t === 'A' ? 'A · 발전실' : 'B · 배전실', g = leverBox(lb, tex.sign(lb, '#d8c040', '#111'));
-    g.position.set(cx - f[0] * .65, 0, cz - f[1] * .65); g.rotation.y = yawOf(f); scene.add(g);
-    world.levers[t] = { x, y, f, g, wx: cx, wz: cz };
-  } else if (t === 'E') {
-    const door = new THREE.Mesh(new THREE.BoxGeometry(.15, 2.3, 1.7), M(0x3f5a48, { m: .5, r: .5 })); door.position.set(x * CELL + .1, 1.15, cz); scene.add(door);
-    const bar = new THREE.Mesh(new THREE.BoxGeometry(.08, .06, 1.2), M(0xaaaaaa, { m: .9, r: .3 })); bar.position.set(x * CELL - .02, 1.05, cz); scene.add(bar);
-    const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.1, .34), new THREE.MeshBasicMaterial({ map: tex.sign('비상구 EXIT'), fog: false })); sign.position.set(x * CELL - .02, 2.65, cz); sign.rotation.y = -Math.PI / 2; scene.add(sign);
-    const glow = new THREE.PointLight(0x30ff70, 1.6, 6, 2); glow.position.set(x * CELL - .4, 2.5, cz); scene.add(glow);
-    const outside = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 2.3), Glow(0xf4f8ff)); outside.position.set(x * CELL + .9, 1.15, cz); outside.rotation.y = -Math.PI / 2; outside.visible = false; scene.add(outside);
-    const out = new THREE.PointLight(0xf0f4ff, 0, 16, 1.6); out.position.set(x * CELL - .5, 1.6, cz); scene.add(out);
-    world.exit = { door, bar, outside, out, x, y };
-  } else if (t === 'C') {
-    const r = rubble(); r.position.set(cx, 0, cz); r.visible = false; scene.add(r); world.rubble.push(r);
-    // 금 간 천장, 늘어진 전선
-    const crack = new THREE.Mesh(new THREE.PlaneGeometry(CELL, CELL), M(0x2a2622, { t: true, o: .7 })); crack.rotation.x = Math.PI / 2; crack.position.set(cx, WALL_H - .01, cz); scene.add(crack);
-    const wire = new THREE.Mesh(new THREE.CylinderGeometry(.01, .01, 1.2, 4), M(0x111111)); wire.position.set(cx + .3, WALL_H - .6, cz); wire.rotation.z = .2; scene.add(wire);
-  } else if (t === 'F') {
-    const ft = tex.fire();
-    for (let i = 0; i < 2; i++) {
-      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: ft, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
-      sp.scale.set(1.6, 2.6, 1); sp.position.set(cx + (i - .5) * .8, 1.2, cz + (Math.random() - .5) * .8); sp.visible = false; scene.add(sp);
-      world.fires.push({ sp, ft });
+  walls.castShadow = walls.receiveShadow = true; add(walls); world.walls = walls;
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(W * CELL, H * CELL), floorMat); floor.rotation.x = -Math.PI / 2; floor.position.set(W * CELL / 2, 0, H * CELL / 2); floor.receiveShadow = true; add(floor);
+  const ceil = new THREE.Mesh(new THREE.PlaneGeometry(W * CELL, H * CELL), ceilMat); ceil.rotation.x = Math.PI / 2; ceil.position.set(W * CELL / 2, WALL_H, H * CELL / 2); add(ceil);
+
+  const deskRoom = ROOMS.find(r => /간호사실|로비|원무과/.test(r.n))?.r;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const t = tile(x, y), cx = center(x), cz = center(y);
+    if (t === 'L') {
+      const f = facingOf(x, y), g = locker(); g.position.set(cx - f[0] * .4, 0, cz - f[1] * .4); g.rotation.y = yawOf(f); add(g);
+      world.lockers.push({ x, y, f, g, wx: cx, wz: cz });
+    } else if (t === 'b') {
+      const isDesk = deskRoom && inRect(x, y, deskRoom) && FLOOR_I !== 1;
+      const g = isDesk ? desk() : bed();
+      const f = facingOf(x, y); g.position.set(cx, 0, cz); g.rotation.y = yawOf(f) + (isDesk ? 0 : (Math.random() < .5 ? 0 : Math.PI / 2)) + (Math.random() - .5) * .2; add(g);
+      world.beds.push({ x, y, f, g, wx: cx, wz: cz, desk: isDesk });
+    } else if (t === 'A' || t === 'B') {
+      const f = facingOf(x, y), lb = LEVER_LABEL[FLOOR_I]?.[t] ?? t, g = leverBox(lb, tex.sign(lb, '#d8c040', '#111'));
+      g.position.set(cx - f[0] * .85, 0, cz - f[1] * .85); g.rotation.y = yawOf(f); add(g);
+      world.levers[t] = { x, y, f, g, wx: cx, wz: cz };
+    } else if (t === 'V') {
+      const f = facingOf(x, y), g = leverBox('승강기 제어반', tex.sign('승강기 제어반', '#c8c8c0', '#111'));
+      g.position.set(cx - f[0] * .85, 0, cz - f[1] * .85); g.rotation.y = yawOf(f); g.userData.pivot.visible = false; add(g);
+      world.panel = { x, y, f, g, wx: cx, wz: cz };
+    } else if (t === 'K') {
+      const g = new THREE.Group();
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(.06, .06, .22, 20), Mat({ color: 0xc8c0a0, r: .4, env: .4 })); body.rotation.z = Math.PI / 2; g.add(body);
+      for (const s of [-1, 1]) { const cap = new THREE.Mesh(new THREE.CylinderGeometry(.065, .065, .04, 20), Mat({ color: 0xb08030, m: .9, r: .3, env: .6 })); cap.rotation.z = Math.PI / 2; cap.position.x = s * .12; g.add(cap); }
+      const glow = new THREE.PointLight(0xffc060, 1.2, 3.5, 2); glow.position.y = .3; g.add(glow);
+      const halo = new THREE.Mesh(new THREE.RingGeometry(.25, .32, 32), new THREE.MeshBasicMaterial({ color: 0xffc060, transparent: true, opacity: .35, fog: false, side: THREE.DoubleSide })); halo.rotation.x = -Math.PI / 2; halo.position.y = -.48; g.add(halo);
+      g.position.set(cx, .55, cz); add(g);
+      world.fuses.push({ i: world.fuses.length, x, y, g, wx: cx, wz: cz });
+    } else if (t === 'N') {
+      const p = new THREE.Mesh(new THREE.PlaneGeometry(.32, .4), new THREE.MeshStandardMaterial({ map: paperTex, roughness: .9, emissive: 0x1a1608 }));
+      p.rotation.set(-Math.PI / 2, 0, Math.random() * 6); p.position.set(cx + (Math.random() - .5) * .6, .012, cz + (Math.random() - .5) * .6); add(p);
+      world.notes.push({ i: world.notes.length, x, y, wx: p.position.x, wz: p.position.z, mesh: p });
+    } else if (t === 'E') {
+      const f = facingOf(x, y), ry = yawOf(f), base = [cx - f[0] * (CELL / 2 - .1), cz - f[1] * (CELL / 2 - .1)];
+      const door = new THREE.Mesh(new THREE.BoxGeometry(1.7, 2.3, .15), M(FLOOR_I === 1 ? 0x8a8f92 : 0x3f5a48, { m: .5, r: .5 })); door.position.set(base[0], 1.15, base[1]); door.rotation.y = ry; add(door);
+      const label = FLOOR_I === 0 ? '비상구 EXIT' : FLOOR_I === 1 ? '승강기 ▼' : '정문 EXIT';
+      const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.1, .34), new THREE.MeshBasicMaterial({ map: tex.sign(label), fog: false })); sign.position.set(base[0] + f[0] * .12, 2.65, base[1] + f[1] * .12); sign.rotation.y = ry; add(sign);
+      const glow = new THREE.PointLight(0x30ff70, 1.6, 6, 2); glow.position.set(base[0] + f[0] * .5, 2.5, base[1] + f[1] * .5); add(glow);
+      const outside = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 2.3), Glow(FLOOR_I === 2 ? 0xfff4e0 : 0xf4f8ff)); outside.position.set(base[0] - f[0] * .8, 1.15, base[1] - f[1] * .8); outside.rotation.y = ry; outside.visible = false; add(outside);
+      const out = new THREE.PointLight(0xf0f4ff, 0, 16, 1.6); out.position.set(base[0] + f[0] * .6, 1.6, base[1] + f[1] * .6); add(out);
+      world.exit = { door, outside, out, x, y, f, base };
+    } else if (t === 'C') {
+      const r = rubble(); r.position.set(cx, 0, cz); r.visible = false; add(r); world.rubble.push(r);
+      const crack = new THREE.Mesh(new THREE.PlaneGeometry(CELL, CELL), M(0x2a2622, { t: true, o: .7 })); crack.rotation.x = Math.PI / 2; crack.position.set(cx, WALL_H - .01, cz); add(crack);
+      const wire = new THREE.Mesh(new THREE.CylinderGeometry(.01, .01, 1.2, 6), M(0x111111)); wire.position.set(cx + .3, WALL_H - .6, cz); wire.rotation.z = .2; add(wire);
+    } else if (t === 'F') {
+      const ft = tex.fire();
+      for (let i = 0; i < 2; i++) {
+        const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: ft, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+        sp.scale.set(1.9, 2.6, 1); sp.position.set(cx + (i - .5) * 1, 1.2, cz + (Math.random() - .5) * 1); sp.visible = false; add(sp);
+        world.fires.push({ sp, ft });
+      }
+      const scorch = new THREE.Mesh(new THREE.CircleGeometry(1.3, 16), M(0x0a0806, { t: true, o: 0 })); scorch.rotation.x = -Math.PI / 2; scorch.position.set(cx, .01, cz); add(scorch); world.fires.push({ scorch });
     }
-    const scorch = new THREE.Mesh(new THREE.CircleGeometry(1, 12), M(0x0a0806, { t: true, o: 0 })); scorch.rotation.x = -Math.PI / 2; scorch.position.set(cx, .01, cz); scene.add(scorch); world.fires.push({ scorch });
   }
-}
-world.fireLight = new THREE.PointLight(0xff6a20, 0, 14, 1.6); world.fireLight.position.set(23 * CELL, 1.6, 15 * CELL); scene.add(world.fireLight);
-// 엘리베이터 문 (북측 복도 벽)
-{ const ed = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 2.4), M(0x8a8f92, { m: .8, r: .35 })); ed.position.set(center(13), 1.2, 4 * CELL + CELL + .01); scene.add(ed);
-  const s = new THREE.Mesh(new THREE.PlaneGeometry(.02, 2.4), M(0x111111)); s.position.set(center(13), 1.2, 4 * CELL + CELL + .02); scene.add(s); }
-// 형광등 배치
-{
+  const fc = find('F'); world.fireAt = fc.length ? [fc.reduce((s, c) => s + center(c[0]), 0) / fc.length, fc.reduce((s, c) => s + center(c[1]), 0) / fc.length] : null;
+  if (world.fireAt) world.fireLight.position.set(world.fireAt[0], 1.6, world.fireAt[1]);
+  // 엘리베이터 문 (장식)
+  if (FLOOR.elev) { const [ex, ey] = FLOOR.elev; const ed = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 2.4), M(0x8a8f92, { m: .8, r: .35 })); ed.position.set(center(ex), 1.2, ey * CELL + CELL + .01); add(ed);
+    const s = new THREE.Mesh(new THREE.PlaneGeometry(.02, 2.4), M(0x111111)); s.position.set(center(ex), 1.2, ey * CELL + CELL + .02); add(s); }
+  // 형광등 배치: 복도 따라, 방 가운데, 넓은 방은 격자로
   const spots = [];
-  for (let x = 2; x < 39; x += 4) { spots.push([x * CELL, 6 * CELL]); spots.push([x * CELL, 15 * CELL]); }
-  for (const r of ROOMS) spots.push([(r.r[0] + r.r[2] + 1) / 2 * CELL, (r.r[1] + r.r[3] + 1) / 2 * CELL]);
-  spots.push([16 * CELL, 9 * CELL], [22 * CELL, 11 * CELL]);
+  for (const [a] of FLOOR.corr) for (let x = 2; x < 39; x += 4) spots.push([x * CELL, (a + 1) * CELL]);
+  for (const r of ROOMS) {
+    const w = r.r[2] - r.r[0] + 1, h = r.r[3] - r.r[1] + 1;
+    if (w > 12) { for (let x = r.r[0] + 2; x <= r.r[2]; x += 5) for (let y = r.r[1] + 1; y <= r.r[3]; y += 4) spots.push([center(x), center(y)]); }
+    else spots.push([(r.r[0] + r.r[2] + 1) / 2 * CELL, (r.r[1] + r.r[3] + 1) / 2 * CELL]);
+  }
+  if (FLOOR_I === 1) for (let y = 8; y <= 14; y += 3) for (const x of [1.5, 37.5]) spots.push([(x + .5) * CELL, (y + .5) * CELL]);
   const tubeOn = M(0xffffff, { e: 0xe8f4ff, ei: 1.2 }), tubeOff = M(0x666666);
-  buildArch(scene, n => tex.sign(n, '#e6e2d6', '#1a1f1c'));
+  buildArch(level, n => tex.sign(n, '#e6e2d6', '#1a1f1c'));
   for (const [x, z] of spots) {
+    if (solid(cellOf(x), cellOf(z), {})) continue;
     const broken = Math.random() < .3, dead = Math.random() < .12;
-    fixtureHousing(scene, x, z);
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1.24, .02, .26), dead ? tubeOff : tubeOn.clone()); mesh.position.set(x, WALL_H - .1, z); scene.add(mesh);
+    fixtureHousing(level, x, z);
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1.24, .02, .26), dead ? tubeOff : tubeOn.clone()); mesh.position.set(x, WALL_H - .1, z); add(mesh);
     world.fixtures.push({ x, z, broken, dead, mesh, ph: Math.random() * 10, lvl: 1 });
   }
-  world.lightPool = Array.from({ length: 8 }, () => { const l = new THREE.PointLight(0xdfeaff, 0, 12, 1.5); scene.add(l); return l; });
+  $('mapTitle').textContent = `백야병원 ${FLOOR.name} — 비상 대피 도면`;
 }
+buildWorld();
 // 손전등
 const flash = new THREE.SpotLight(0xfff0d8, 34, 26, .46, .5, 1.5);
 flash.castShadow = true; flash.shadow.mapSize.set(MOBILE ? 512 : 1024, MOBILE ? 512 : 1024); flash.shadow.camera.near = .2; flash.shadow.bias = -.002;
@@ -204,14 +243,19 @@ function onMsg(m) {
       $('shareUrl').textContent = net.online && !location.hostname.endsWith('trycloudflare.com') ? net.online : location.hostname.endsWith('trycloudflare.com') ? location.origin : (location.hostname === 'localhost' || location.hostname === '127.0.0.1') && net.lan?.length ? 'http://' + net.lan[0] : location.host;
       break;
     case 'loop': onLoop(m); break;
+    case 'chapterEnd': chapterCard('', m.msg, 4200, true); break;
+    case 'hurt': onHurt(m); break;
+    case 'hurtFx': if (m.id !== me.id) { S.slam(m.x, m.z); S.scream(); toast(`${nameOf(m.id)} 부상`, '한 번 더 잡히면 위험하다'); } break;
+    case 'fuse': { const f = world.fuses[m.i]; if (f) f.g.visible = false; S.sensorPlace(); toast(`퓨즈 확보 — ${m.by === me.id ? '나' : nameOf(m.by)}`, `들고 있는 퓨즈 ${m.got}개 · 승강기 제어반(서남쪽)에 끼워라`); break; }
+    case 'panel': if (world.panel) { S.clank(world.panel.wx, world.panel.wz, true); toast(`퓨즈 장착 ${m.n}/${m.total}`, m.n >= m.total ? '승강기를 불렀다!' : '아직 부족하다'); } break;
     case 's': onSnap(m); break;
     case 'tp': me.x = m.x; me.z = m.z; me.yaw = m.ry + Math.PI; me.hidden = null; setLockerView(false); break;
     case 'kill': onKill(m); break;
     case 'event': onEvent(m.e); break;
     case 'chase': if (m.id === me.id && me.alive) { S.stinger(); pulseHurt(); } break;
     case 'lever': onLever(m); break;
-    case 'locker': { const l = world.lockers.find(l => l.x === m.x && l.y === m.y); if (l && me.alive) { S.slam(l.wx, l.wz); if (m.hit) S.scream(); } break; }
-    case 'hid': { if (m.id === me.id) { me.hidden = [m.x, m.y]; me.hideStart = performance.now(); me.hideLim = (m.lim || 20) * 1000; setLockerView(true); } const l = world.lockers.find(l => l.x === m.x && l.y === m.y); if (l) S.creak(l.wx, l.wz); break; }
+    case 'locker': { const l = spotAt(m.x, m.y); if (l && me.alive) { S.slam(l.wx, l.wz); if (m.hit) S.scream(); } break; }
+    case 'hid': { if (m.id === me.id) { me.hidden = [m.x, m.y]; me.hideStart = performance.now(); me.hideLim = (m.lim || 20) * 1000; setLockerView(true); } const l = spotAt(m.x, m.y); if (l) S.creak(l.wx, l.wz); break; }
     case 'unhid': if (m.forced) { const p = game.players.get(m.id); if (p && me.alive) S.slam(p.x, p.z); } break;
     case 'hand': addHand(m); break;
     case 'sensors': onSensors(m); break;
@@ -224,24 +268,39 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 const nameOf = id => esc(game.names[id]?.name ?? '?');
 const colorOf = id => game.names[id]?.color ?? '#ccc';
 
+const spotAt = (x, y) => world.lockers.find(l => l.x === x && l.y === y) ?? world.beds.find(l => l.x === x && l.y === y);
+function chapterCard(title, body, ms = 5200, black = false) {
+  const c = $('chapter'); $('chapT').textContent = title; $('chapB').textContent = body;
+  c.classList.toggle('black', black); c.classList.add('on'); clearTimeout(c._t); c._t = setTimeout(() => c.classList.remove('on'), ms);
+}
+function onHurt(m) {
+  me.hp = m.hp; me.x = m.x; me.z = m.z; me.adren = performance.now() + 3000; me.stamina = 1; me.tired = false;
+  S.scream(); S.slam(me.x, me.z); game.shake = 1.1; flashScreen('#a00000', .75); pulseHurt();
+  toast(m.by === 'bed' || m.by === 'locker' ? '끌려 나왔다!' : '잡혔다 — 뿌리쳤다!', '부상. 한 번 더 잡히면 끝이다 · 지금 달려라');
+}
 function onLoop(m) {
+  if (m.floor != null && m.floor !== FLOOR_I) setFloor(m.floor);
+  const newFloor = builtFloor !== FLOOR_I; buildWorld();
   game.phase = 'run'; game.loop = m.loop; net.T = m.T; net.len = m.len; net.K = m.len / BASE_LOOP;
   game.time = 0; game.recvAt = performance.now(); game.st = {}; game.levers = {}; game.synced = false;
   $('lobby').classList.add('hidden'); $('won').classList.add('hidden');
   const sp = m.spawns?.[me.id];
   if (sp) { me.x = sp[0]; me.z = sp[1]; me.yaw = sp[2] + Math.PI; me.pitch = 0; }
-  Object.assign(me, { alive: true, deadView: false, escaped: false, hidden: null, stamina: 1, batt: 1, flash: true, cam: false, crouch: false });
+  Object.assign(me, { alive: true, deadView: false, escaped: false, hidden: null, stamina: 1, batt: 1, flash: true, cam: false, crouch: false, hp: 2, adren: 0 });
+  closeNote();
   setLockerView(false); $('deadBanner').classList.add('hidden'); jump.visible = false;
   resetWorld();
   buildGhosts(m.ghosts);
-  if (m.loop > 1 && !m.late) {
+  if ((newFloor || m.loop === 1) && !m.late) {
+    chapterCard(FLOOR.intro[0], FLOOR.intro[1], 6000, true);
+    setTimeout(() => toast(FLOOR.name, FLOOR_I === 0 ? '눈을 떴다. 계단실이다.' : '바닥에 떨어진 쪽지를 찾아 읽어 봐라 (E)'), 6200);
+  } else if (m.loop > 1 && !m.late) {
     S.glitch(); $('resetBig').textContent = `◀◀ LOOP ${m.loop}`;
-    $('resetSmall').textContent = ['', '', '지난 루프의 잔상이 남아 있다', '괴물이 너희가 숨던 곳을 기억한다', '팀원이 정말 팀원인지 확인해라'][Math.min(4, m.loop)] || '그것은 계속 배우고 있다';
+    $('resetSmall').textContent = FLOOR_I > 0 ? ['', '', '지난 루프의 잔상이 남아 있다', '괴물이 너희가 숨던 곳을 기억한다'][Math.min(3, m.loop)] || '그것은 계속 배우고 있다' : ['', '', '지난 루프의 잔상이 남아 있다', '괴물이 너희가 숨던 곳을 기억한다', '팀원이 정말 팀원인지 확인해라'][Math.min(4, m.loop)] || '그것은 계속 배우고 있다';
     $('reset').classList.add('on'); setTimeout(() => $('reset').classList.remove('on'), 2300);
-    setTimeout(() => toast(`LOOP ${m.loop}`, '처음 그 계단실. 기억나는 걸 말해라.'), 2400);
+    setTimeout(() => toast(`LOOP ${m.loop}`, FLOOR_I === 0 ? '처음 그 계단실. 기억나는 걸 말해라.' : `${FLOOR.name}, 처음 그 자리. 기억나는 걸 말해라.`), 2400);
   } else {
-    toast('백야병원 3층', '눈을 떴다. 계단실이다.');
-    setTimeout(() => showSub('…손전등은 켜져 있다. 시계가 움직이기 시작했다.', 4), 1500);
+    toast(`백야병원 ${FLOOR.name}`, '게임에 합류했다');
   }
   if (!locked && !TEST && !MOBILE) $('pause').classList.remove('hidden');
 }
@@ -253,9 +312,10 @@ function onSnap(m) {
   if (m.st.collapsed && !prev.collapsed) applyCollapse();
   if (m.st.sprinkled && !prev.sprinkled) applySprinkler();
   if (m.st.exitOpen && !prev.exitOpen) applyExit();
+  if (m.st.fuses) for (const f of world.fuses) f.g.visible = !m.st.fuses[f.i];
   for (const p of m.players) {
     game.players.set(p.id, p);
-    if (p.id === me.id) { if (!p.al && me.alive) onKill({ id: me.id, by: 'unknown' }); continue; }
+    if (p.id === me.id) { if (p.hp != null) me.hp = p.hp; if (!p.al && me.alive) onKill({ id: me.id, by: 'unknown' }); continue; }
     let a = avatars.get(p.id);
     if (!a) {
       const g = human(colorOf(p.id)); scene.add(g);
@@ -281,7 +341,7 @@ function onSnap(m) {
 
 function onKill(m) {
   if (m.id !== me.id) {
-    toast(`${nameOf(m.id)} — 연락 두절`, { fire: '불길 속으로 사라졌다', collapse: '무너진 천장 아래', locker: '사물함에서 끌려 나왔다' }[m.by] ?? '');
+    toast(`${nameOf(m.id)} — 연락 두절`, { fire: '불길 속으로 사라졌다', collapse: '무너진 천장 아래', locker: '사물함에서 끌려 나왔다', bed: '침대 밑에서 끌려 나왔다', mimic: '팀원인 줄 알았던 것에게' }[m.by] ?? '');
     if (me.alive && m.x != null) S.boom(m.x, m.z);
     return;
   }
@@ -303,12 +363,21 @@ function onEvent(e) {
   const pos = (x, y) => [center(x), center(y)];
   switch (e) {
     case 'wake': if (me.alive) { S.boom(mon.x, mon.z); S.whisper(); showSub('…어딘가에서 무언가 일어서는 소리가 났다.', 4); } break;
-    case 'elevator': { const [x, z] = pos(13, 5); S.boom(x, z); shakeNear(x, z, 30, .8); showSub('[쾅—] 엘리베이터가 추락했다.', 3.5); break; }
-    case 'broadcast': S.chime(); setTimeout(() => showSub('[구내방송] …코드 레드, 코드 레드… 3층 남측 복도… 직원은 즉시… 치이익—', 6), 1200); break;
+    case 'elevator': { const [x, z] = pos(...(FLOOR.elev ?? [13, 5])); S.boom(x, z); shakeNear(x, z, 30, .8); showSub('[쾅—] 엘리베이터가 추락했다.', 3.5); break; }
+    case 'broadcast': S.chime(); setTimeout(() => showSub([
+      '[구내방송] …코드 레드, 코드 레드… 3층 남측 복도… 직원은 즉시… 치이익—',
+      '[구내방송] …2층 수술동… 7호 환자 격리 실패… 모든 직원은 승강기를 이용하지 말 것… 치익—',
+      '[구내방송] …정문 셔터는… 원장 지시로… 열지 마십시오… 열지… 마…',
+    ][FLOOR_I], 7), 1200); break;
+    case 'blackout': S.boom(); toast('정전', '전원이 나갔다 — 손전등에 의지해라'); break;
+    case 'blackoutEnd': toast('', '비상 전원이 들어왔다'); break;
+    case 'elevCall': S.chime(); toast('승강기가 올라오는 중', `${FLOOR.elevWait}초 뒤 서쪽 승강기 홀 — 그때까지 버텨라`); break;
+    case 'shutter': S.alarm(5); game.shake = .6; toast('정문 셔터가 올라가기 시작했다', `${FLOOR.shutterWait}초 — 그것이 소리를 들었다`); showSub('[철컹— 끼이이익—] 로비 전체에 셔터 소리가 울린다.', 5); break;
+    case 'roar': if (me.alive) S.stinger(); break;
     case 'fire': S.alarm(6); toast('화재 경보', '3층 남측 복도'); break;
-    case 'collapse': { const [x, z] = pos(22.5, 5.5); S.boom(x, z); shakeNear(x, z, 25, 1.4); toast('천장 붕괴', '북측 복도가 막혔다'); break; }
+    case 'collapse': { const [x, z] = pos(22.5, 6.5); S.boom(x, z); shakeNear(x, z, 25, 1.4); toast('천장 붕괴', '북측 복도가 막혔다'); break; }
     case 'sprinkler': toast('스프링클러 작동', '남측 복도의 불이 꺼져 간다'); break;
-    case 'exitOpen': S.exitOpen(); toast('비상구 개방', '동쪽 끝, 녹색 불빛'); break;
+    case 'exitOpen': S.exitOpen(); toast(...[['비상구 개방', '동쪽 끝, 녹색 불빛'], ['승강기 도착', '서쪽 승강기 홀 — 문이 열렸다'], ['정문이 열렸다', '남쪽 현관으로 나가라']][FLOOR_I]); break;
     case 'exitFail': toast('비상구가 열리지 않는다', '레버가 동시에 작동하지 않았다 — 다음 루프'); break;
     case 'syncFail': toast('레버가 원위치로 돌아갔다', '한쪽만으로는 안 된다'); for (const l of Object.values(world.levers)) setLeverVisual(l, false); break;
     case 'mimic': if (me.alive) S.whisper(); break;
@@ -316,6 +385,7 @@ function onEvent(e) {
 }
 function onLever(m) {
   const l = world.levers[m.which]; S.clank(l.wx, l.wz, m.ok);
+  if (m.shutter) { setLeverVisual(l, true); return; }
   if (m.ok) { setLeverVisual(l, true); toast(`${m.which} 레버 작동`, `${nameOf(m.by)}${m.synced ? ` — 동시 작동 성공! ${fmt(net.T.exitOpen / net.K)}에 비상구가 열린다` : ' — 다른 쪽도 지금!'}`); }
   else {
     sparks(l);
@@ -355,7 +425,8 @@ function placeSensor() {
 function resetWorld() {
   applyFire(false);
   for (const r of world.rubble) r.visible = false;
-  const e = world.exit; e.door.position.z = center(e.y); e.outside.visible = false; e.out.intensity = 0;
+  const e = world.exit; if (e) { e.door.visible = true; e.outside.visible = false; e.out.intensity = 0; }
+  for (const f of world.fuses) f.g.visible = true;
   for (const l of Object.values(world.levers)) setLeverVisual(l, false);
   for (const h of world.hands) scene.remove(h); world.hands = [];
   for (const s of world.sensors.values()) scene.remove(s.g); world.sensors.clear();
@@ -377,7 +448,7 @@ function applySprinkler() {
   scene.fog.density = .095;
 }
 function applyExit() {
-  const e = world.exit; e.outside.visible = true; e.out.intensity = 40;
+  const e = world.exit; if (!e) return; e.door.visible = false; e.outside.visible = true; e.out.intensity = 40;
 }
 function shakeNear(x, z, r, amt) { const d = Math.hypot(me.x - x, me.z - z); if (d < r) game.shake = Math.max(game.shake, amt * (1 - d / r)); }
 
@@ -473,7 +544,7 @@ try { $('name').value = localStorage.getItem('7min-name') ?? ''; } catch {}
 
 function nearestInteract() {
   if (!me.alive || me.escaped) return null;
-  if (me.hidden) return { kind: 'unhide', label: '사물함에서 나가기' };
+  if (me.hidden) return { kind: 'unhide', label: me.hideBed ? '침대 밑에서 나가기' : '사물함에서 나가기' };
   const fx = -Math.sin(me.yaw), fz = -Math.cos(me.yaw);
   let best = null, bd = 1e9;
   const consider = (o, kind, label) => {
@@ -484,14 +555,35 @@ function nearestInteract() {
     if (d < bd) { bd = d; best = { kind, o, label }; }
   };
   for (const l of world.lockers) consider(l, 'hide', '사물함에 숨기');
-  for (const [k, l] of Object.entries(world.levers)) consider(l, 'lever:' + k, game.levers[k] != null ? null : `${k} 레버 당기기`);
+  const crouching = me.crouch || keys.ControlLeft;
+  for (const b of world.beds) {
+    const d = Math.hypot(b.wx - me.x, b.wz - me.z); if (d > CELL * 1.1) continue;
+    const dx = b.wx - me.x, dz = b.wz - me.z; if ((dx * fx + dz * fz) / d < .3) continue;
+    if (d < bd) { bd = d; best = { kind: 'hide', o: b, label: crouching ? (b.desk ? '책상 밑에 숨기' : '침대 밑에 숨기') : (b.desk ? '웅크려서(C) 책상 밑에 숨기' : '웅크려서(C) 침대 밑에 숨기') }; }
+  }
+  const near = (o, r = 1.6) => Math.hypot(o.wx - me.x, o.wz - me.z) < r;
+  for (const n of world.notes) if (near(n, 1.5)) { const d = Math.hypot(n.wx - me.x, n.wz - me.z); if (d < bd) { bd = d; best = { kind: 'note', o: n, label: `쪽지 읽기 — ${FLOOR.notes[n.i]?.t ?? ''}` }; } }
+  for (const f of world.fuses) if (f.g.visible && near(f, 1.7)) { const d = Math.hypot(f.wx - me.x, f.wz - me.z); if (d < bd) { bd = d; best = { kind: 'fuse', o: f, label: '퓨즈 줍기' }; } }
+  if (world.panel) consider(world.panel, 'panel', game.st.exitAt ? null : `퓨즈 끼우기 (${game.st.fuseIn ?? 0}/${world.fuses.length})`);
+  for (const [k, l] of Object.entries(world.levers)) consider(l, 'lever:' + k, game.levers[k] != null ? null : FLOOR.kind === 'shutter' ? '정문 셔터 올리기' : `${k} 레버 당기기`);
   return best && best.label ? best : null;
 }
+function openNote(i) {
+  const n = FLOOR.notes[i]; if (!n) return;
+  $('noteT').textContent = n.t; $('noteB').textContent = n.b; $('noteView').classList.remove('hidden'); me.reading = true; S.creak(me.x, me.z);
+}
+function closeNote() { $('noteView').classList.add('hidden'); me.reading = false; }
+$('noteView').addEventListener('click', closeNote);
+$('noteView').addEventListener('touchstart', e => { e.preventDefault(); closeNote(); }, { passive: false });
 function interact() {
+  if (me.reading) { closeNote(); return; }
   if (!me.alive) { placeHand(); return; }
   const it = nearestInteract(); if (!it) return;
   if (it.kind === 'unhide') { send({ t: 'unhide' }); S.creak(me.x, me.z); return; }
-  if (it.kind === 'hide') { send({ t: 'hide', x: it.o.x, y: it.o.y }); return; }
+  if (it.kind === 'hide') { if (world.beds.includes(it.o) && !(me.crouch || keys.ControlLeft)) { me.crouch = true; send({ t: 'p', x: me.x, z: me.z, ry: 0, cr: 1, fl: me.flash ? 1 : 0, n: 0, cm: 0 }); } send({ t: 'hide', x: it.o.x, y: it.o.y }); return; }
+  if (it.kind === 'note') { openNote(it.o.i); return; }
+  if (it.kind === 'fuse') { send({ t: 'pick', i: it.o.i }); return; }
+  if (it.kind === 'panel') { send({ t: 'panel' }); return; }
   if (it.kind.startsWith('lever:')) send({ t: 'lever', which: it.kind.slice(6) });
 }
 const ray = new THREE.Raycaster();
@@ -501,16 +593,20 @@ function placeHand() {
   const n = hit.face.normal; send({ t: 'hand', x: hit.point.x, y: hit.point.y, z: hit.point.z, nx: n.x, nz: n.z });
 }
 function setLockerView(on) {
-  $('locker').classList.toggle('on', on); $('lockerDark').classList.toggle('on', on);
-  if (on) { const l = world.lockers.find(l => l.x === me.hidden[0] && l.y === me.hidden[1]); me.lockerYaw = yawOf(l.f) + Math.PI; me.yaw = me.lockerYaw; me.pitch = 0; }
+  const l = on ? spotAt(me.hidden[0], me.hidden[1]) : null;
+  me.hideBed = !!(l && world.beds.includes(l));
+  $('locker').classList.toggle('on', on && !me.hideBed); $('lockerDark').classList.toggle('on', on && !me.hideBed); $('bedView').classList.toggle('on', on && me.hideBed);
+  if (on && l) { me.lockerYaw = yawOf(l.f) + Math.PI; me.yaw = me.lockerYaw; me.pitch = 0; }
 }
 
 // ---------------- 이동 ----------------
 function movePlayer(dt) {
   if (me.hidden) {
-    const l = world.lockers.find(l => l.x === me.hidden[0] && l.y === me.hidden[1]);
-    me.yaw = Math.max(me.lockerYaw - .6, Math.min(me.lockerYaw + .6, me.yaw)); me.pitch = Math.max(-.3, Math.min(.3, me.pitch));
-    camera.position.set(l.wx + l.f[0] * .25, 1.62, l.wz + l.f[1] * .25); me.noise = 0; return;
+    const l = spotAt(me.hidden[0], me.hidden[1]); if (!l) return;
+    me.yaw = Math.max(me.lockerYaw - .6, Math.min(me.lockerYaw + .6, me.yaw)); me.pitch = Math.max(-.3, Math.min(me.hideBed ? .1 : .3, me.pitch));
+    if (me.hideBed) camera.position.set(l.wx + l.f[0] * .55, .3, l.wz + l.f[1] * .55);
+    else camera.position.set(l.wx + l.f[0] * .25, 1.62, l.wz + l.f[1] * .25);
+    me.noise = 0; return;
   }
   const fx = -Math.sin(me.yaw), fz = -Math.cos(me.yaw), rx = Math.cos(me.yaw), rz = -Math.sin(me.yaw);
   let ix = 0, iz = 0;
@@ -528,8 +624,10 @@ function movePlayer(dt) {
   }
   const crouch = me.crouch || keys.ControlLeft;
   const sprint = (keys.ShiftLeft || keys.ShiftRight || keys.Sprint) && il > 0 && !crouch && me.stamina > 0.02;
-  const speed = crouch ? 1.6 : sprint ? 5.1 : 3.0;
-  if (sprint) { me.stamina -= dt / 6.5; me.tired = me.stamina <= .02; } else me.stamina = Math.min(1, me.stamina + dt * (il > 0 ? .12 : .22));
+  const adren = performance.now() < (me.adren ?? 0);
+  if (me.reading && il > 0) closeNote();
+  const speed = (crouch ? 1.6 : sprint ? 5.1 : 3.0) * (adren && !crouch ? 1.25 : 1);
+  if (sprint && !adren) { me.stamina -= dt / 6.5; me.tired = me.stamina <= .02; } else me.stamina = Math.min(1, me.stamina + dt * (il > 0 ? .12 : .22));
   if (me.tired && me.stamina > .35) me.tired = false;
   const [nx, nz] = slide(me.x, me.z, ix * speed * dt, iz * speed * dt, .32, game.st);
   const moved = Math.hypot(nx - me.x, nz - me.z); me.x = nx; me.z = nz;
@@ -546,17 +644,19 @@ function drawMap() {
   x.fillStyle = '#d9d2bd'; x.fillRect(0, 0, c.width, c.height);
   for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
     const t = tile(i, j);
-    if (t === '#') { x.fillStyle = '#3a342a'; x.fillRect(i * s, j * s, s, s); }
+    if (t === '#' || t === 'E') { x.fillStyle = '#3a342a'; x.fillRect(i * s, j * s, s, s); }
     else if (t === 'L') { x.strokeStyle = '#3a342a'; x.strokeRect(i * s + 3, j * s + 3, s - 6, s - 6); }
     else if (t === 'b') { x.fillStyle = 'rgba(58,52,42,.25)'; x.fillRect(i * s + 2, j * s + 2, s - 4, s - 4); }
   }
   x.font = 'bold 12px sans-serif'; x.textAlign = 'center'; x.fillStyle = '#3a342a';
-  for (const r of ROOMS) x.fillText(r.n, (r.r[0] + r.r[2] + 1) / 2 * s, (r.r[1] + r.r[3] + 1) / 2 * s + 4);
-  x.fillText('북측 복도', 10 * s, 6 * s + 4); x.fillText('남측 복도', 10 * s, 15 * s + 4);
+  for (const r of ROOMS) if (r.n !== '로비') x.fillText(r.n, (r.r[0] + r.r[2] + 1) / 2 * s, (r.r[1] + r.r[3] + 1) / 2 * s + 4);
+  for (const [a, , n] of FLOOR.corr) x.fillText(n, 10 * s, (a + 1) * s + 4);
+  if (FLOOR_I === 2) x.fillText('로 비', 20 * s, 7.4 * s);
   x.fillStyle = '#b02020'; x.font = 'bold 14px sans-serif';
-  for (const [k, l] of Object.entries(world.levers)) x.fillText('⚡' + k, center(l.x) / CELL * s, center(l.y) / CELL * s + 5);
-  x.fillStyle = '#108040'; x.fillText('▶', 39.5 * s, 10.5 * s + 5); x.fillText('EXIT', 35 * s, 12.2 * s);
-  x.fillStyle = '#7a6a50'; x.font = '11px sans-serif'; x.fillText('승강기', 13.5 * s, 4.5 * s + 4);
+  for (const [k, l] of Object.entries(world.levers)) x.fillText(FLOOR.kind === 'shutter' ? '⚡셔터' : '⚡' + k, center(l.x) / CELL * s, center(l.y) / CELL * s + 5);
+  if (world.panel) x.fillText('⚡제어반', center(world.panel.x) / CELL * s, center(world.panel.y) / CELL * s + 5);
+  if (world.exit) { const e = world.exit; x.fillStyle = '#108040'; x.fillText(['▶ EXIT', '◀ 승강기', '▼ 정문'][FLOOR_I], center(e.x + e.f[0] * 2) / CELL * s, center(e.y + e.f[1] * 1.2) / CELL * s + 5); }
+  if (FLOOR.elev) { x.fillStyle = '#7a6a50'; x.font = '11px sans-serif'; x.fillText('승강기', (FLOOR.elev[0] + .5) * s, (FLOOR.elev[1] - .5) * s + 4); }
   // 동작 감지기
   const blink = Math.floor(performance.now() / 250) % 2;
   for (const { d } of world.sensors.values()) {
@@ -597,7 +697,19 @@ function objective(c) {
   const T = Object.fromEntries(Object.entries(net.T).map(([k, v]) => [k, v / net.K]));
   if (!me.alive) return '잔류자 — 괴물은 안 보인다. 팀원을 보고, 손자국(E)으로 길을 알려라';
   if (me.escaped) return '탈출 — 팀원을 기다리는 중';
-  if (game.st.exitOpen) return '비상구가 열렸다 — 동쪽 끝으로 탈출';
+  const st = game.st, left = st.exitAt ? fmt((st.exitAt - (game.time + (performance.now() - game.recvAt) / 1000)) / net.K) : '';
+  if (FLOOR.kind === 'fuses') {
+    if (st.exitOpen) return '승강기가 도착했다 — 서쪽 승강기 홀로';
+    if (st.exitAt) return `승강기가 올라오는 중 — ${left} 버텨라`;
+    const got = st.fuses?.filter(Boolean).length ?? 0;
+    return got > (st.fuseIn ?? 0) ? `퓨즈 ${got}/3 확보 — 서남쪽 승강기 제어반에 끼워라` : `수술동 어딘가의 퓨즈 3개를 찾아라 (${got}/3)`;
+  }
+  if (FLOOR.kind === 'shutter') {
+    if (st.exitOpen) return '정문이 열렸다 — 남쪽 현관으로 나가라';
+    if (st.exitAt) return `셔터가 올라가는 중 — ${left} 버텨라`;
+    return '북쪽 경비실의 정문 셔터 스위치를 올려라';
+  }
+  if (st.exitOpen) return '비상구가 열렸다 — 동쪽 끝으로 탈출';
   if (game.synced) return `레버 성공 — ${fmt(T.exitOpen)}에 동쪽 비상구가 열린다. 살아남아라`;
   if (c < T.syncOpen) return `${fmt(T.syncOpen)}–${fmt(T.syncClose)} 사이, 발전실(A)과 배전실(B) 레버를 함께 당겨라`;
   if (c <= T.syncClose) return '지금! 두 레버를 당겨라';
@@ -644,6 +756,8 @@ function loop(now) {
     let lvl = 1;
     if (f.broken) lvl = (Math.sin(f.ph * 23) > .6 || Math.random() < .06) ? .05 : 1;
     if (fire) lvl *= .45 + Math.sin(f.ph * 2.2) * .25;
+    if (game.st.blackout) lvl = Math.random() < .01 ? .3 : 0;
+    if (game.st.rage) lvl *= .5 + Math.sin(f.ph * 6) * .3;
     f.lvl = lvl; f.mesh.material.emissiveIntensity = lvl * 1.2; f.mesh.material.emissive.set(fire ? 0xff2a10 : 0xe8f4ff);
   }
   if (lightT <= 0) {
@@ -651,9 +765,10 @@ function loop(now) {
     const sorted = world.fixtures.filter(f => !f.dead).sort((a, b) => Math.hypot(a.x - me.x, a.z - me.z) - Math.hypot(b.x - me.x, b.z - me.z));
     world.lightPool.forEach((l, i) => { l.userData.f = sorted[i]; if (sorted[i]) l.position.set(sorted[i].x, WALL_H - .35, sorted[i].z); });
   }
-  for (const l of world.lightPool) { const f = l.userData.f; l.intensity = f ? f.lvl * (fire ? 7 : 6) : 0; l.color.set(fire ? 0xff3a1a : 0xdfeaff); }
+  for (const l of world.lightPool) { const f = l.userData.f; l.intensity = f ? f.lvl * (fire ? 7 : 6) : 0; l.color.set(fire || game.st.rage ? 0xff3a1a : 0xdfeaff); }
+  for (const f of world.fuses) if (f.g.visible) { f.g.rotation.y += dt * 1.5; f.g.position.y = .55 + Math.sin(now / 400 + f.i) * .06; }
   if (fire && !game.st.sprinkled) { world.fireLight.intensity = 26 + Math.random() * 14; for (const f of world.fires) if (f.ft) f.ft.userData.draw(now / 1000); }
-  const fireD = Math.hypot(me.x - 23 * CELL, me.z - 15 * CELL); S.setLevel('fire', fire && !game.st.sprinkled ? Math.max(0, .35 - fireD / 40) : 0);
+  const fireD = world.fireAt ? Math.hypot(me.x - world.fireAt[0], me.z - world.fireAt[1]) : 99; S.setLevel('fire', fire && !game.st.sprinkled ? Math.max(0, .35 - fireD / 40) : 0);
 
   // 괴물
   const seeMon = (me.alive || me.escaped) && mon.s !== undefined;
@@ -668,7 +783,7 @@ function loop(now) {
   const md = Math.hypot(mon.x - me.x, mon.z - me.z);
   if (me.alive && mon.mv) { mon.stepD += mSpeed * dt; if (mon.stepD > 1.25) { mon.stepD = 0; S.monsterStep(mon.x, mon.z, mon.s === 'chase' ? 1.4 : 1); } }
   if (me.alive && mon.s !== 'sleep' && md < 15) { mon.hb -= dt; if (mon.hb <= 0) { const v = 1 - md / 15; S.heartbeat(.4 + v); mon.hb = 1.1 - v * .7; } }
-  $('hurt').style.opacity = String(Math.max(now < hurtT ? .8 : 0, me.alive && mon.s !== 'sleep' && md < 7 ? Math.min(.7, (7 - md) / 9) : 0));
+  $('hurt').style.opacity = String(Math.max(now < hurtT ? .8 : 0, me.alive && me.hp === 1 ? .3 + Math.sin(now / 300) * .1 : 0, me.alive && mon.s !== 'sleep' && md < 7 ? Math.min(.7, (7 - md) / 9) : 0));
 
   // 복제체
   let staticLvl = 0;
@@ -701,7 +816,7 @@ function loop(now) {
     if (visible && p.al && !p.cr) { a.stepD += sp * dt; if (a.stepD > 1.8) { a.stepD = 0; S.otherStep(a.x, a.z, sp > 4 ? 1.6 : 1); } }
     const dd = Math.hypot(a.x - me.x, a.z - me.z);
     if (visible && dd < 26 && (lineOfSight(me.x, me.z, a.x, a.z, game.st) || !me.alive)) tagList.push({ x: a.x, y: 2.05 - a.g.userData.crouch * .45, z: a.z, html: `<span style="color:${colorOf(id)}">● ${nameOf(id)}</span>${p.al ? '' : ' <span class="dim">(잔류자)</span>'}` });
-    else if (!me.alive && p.hd) { const l = world.lockers.find(l => l.x === p.hd[0] && l.y === p.hd[1]); if (l) tagList.push({ x: l.wx, y: 2.4, z: l.wz, html: `<span style="color:${colorOf(id)}">● ${nameOf(id)} (숨음)</span>` }); }
+    else if (!me.alive && p.hd) { const l = spotAt(p.hd[0], p.hd[1]); if (l) tagList.push({ x: l.wx, y: 2.4, z: l.wz, html: `<span style="color:${colorOf(id)}">● ${nameOf(id)} (숨음)</span>` }); }
   }
   if (mimMesh && game.mim && mimMesh.visible) {
     const dd = Math.hypot(mimState.x - me.x, mimState.z - me.z);
@@ -735,6 +850,9 @@ function loop(now) {
   $('stam').style.width = (me.stamina * 100) + '%'; $('stam').style.background = me.tired ? '#ff3b3b' : me.stamina < .35 ? '#ffb020' : '#3ee07a';
   { const hb = $('hideBox'); if (me.hidden && me.hideLim) { const left = Math.max(0, 1 - (performance.now() - me.hideStart) / me.hideLim); hb.classList.remove('hidden'); $('hideBar').style.width = left * 100 + '%'; $('hideBar').style.background = left < .3 ? '#ff3b3b' : '#7fc8ff'; $('hideN').textContent = Math.ceil(left * me.hideLim / 1000) + '초'; hb.classList.toggle('warn', left < .3); } else hb.classList.add('hidden'); }
   $('batt').style.width = (me.batt * 100) + '%';
+  $('hp').innerHTML = '<b>♥</b>'.repeat(Math.max(0, me.hp ?? 2)) + '<i>♥</i>'.repeat(Math.max(0, 2 - (me.hp ?? 2)));
+  $('hp').classList.toggle('low', me.alive && me.hp === 1);
+  $('floorNo').textContent = FLOOR.name;
   const inWin = clock >= T.syncOpen && clock <= T.syncClose && !game.synced;
   $('sync').classList.toggle('hidden', !inWin);
   if (inWin) { $('syncN').textContent = fmt(T.syncClose - clock); $('syncL').textContent = `A ${game.levers.A != null ? '●' : '○'} · B ${game.levers.B != null ? '●' : '○'}`; }
@@ -743,7 +861,7 @@ function loop(now) {
   $('cross').style.display = me.hidden ? 'none' : '';
   if (frame % 10 === 0) {
     $('teamRows').innerHTML = [...game.players.values()].map(p => {
-      const s = p.es ? '탈출' : !p.al ? '잔류자' : p.hd ? '숨음' : '생존';
+      const s = p.es ? '탈출' : !p.al ? '잔류자' : p.hd ? '숨음' : p.hp === 1 ? '부상' : '생존';
       return `<div class="row ${p.al || p.es ? '' : 'dead'}"><span style="color:${colorOf(p.id)}">● ${nameOf(p.id)}${p.id === me.id ? ' (나)' : ''}</span><span class="s">${s}</span></div>`;
     }).join('');
   }
@@ -766,7 +884,8 @@ function showWon(m) {
   game.phase = 'won';
   if (document.pointerLockElement) document.exitPointerLock();
   const names = m.escaped.map(nameOf).join(', ');
-  $('wonT').innerHTML = `LOOP ${m.loop} · ${fmt(m.time / net.K)}<br>탈출: ${names}`;
+  $('wonT').innerHTML = `<div class="ending">${ENDING.map((l, i) => `<p style="animation-delay:${i * 1.6}s">${esc(l)}</p>`).join('')}</div><div class="dim" style="margin-top:18px">끝까지 나간 사람: ${names}</div>`;
+  $('chapter').classList.remove('on');
   $('won').classList.remove('hidden');
 }
 

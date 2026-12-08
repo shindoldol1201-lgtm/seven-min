@@ -35,6 +35,24 @@ canvas#view { position: fixed; inset: 0; width: 100%; height: 100%; display: blo
 #cam .stamp { position: absolute; right: 40px; bottom: 36px; font-size: 16px; color: #fff; }
 #locker { display: none; background: repeating-linear-gradient(180deg, rgba(8,9,8,.96) 0 30px, transparent 30px 46px); }
 #locker.on { display: block; }
+#bedView { display: none; background: linear-gradient(180deg, #030303 0 34%, rgba(3,3,3,.85) 38%, transparent 46% 92%, rgba(0,0,0,.7)), repeating-linear-gradient(90deg, transparent 0 70px, rgba(0,0,0,.55) 70px 80px); }
+#bedView.on { display: block; }
+#hp b { color: #ff4848; font-size: 18px; text-shadow: 0 0 6px rgba(255,0,0,.6); margin-left: 2px; } #hp i { color: #444; font-style: normal; font-size: 18px; margin-left: 2px; }
+#hp.low b { animation: hb .5s infinite alternate; }
+#clock .floor { font-size: 12px; letter-spacing: .3em; color: #c9b98f; }
+#noteView { position: fixed; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.55); }
+#noteView .paper { background: #e6dfca; color: #2a2218; padding: 26px 30px; max-width: min(520px, 86vw); box-shadow: 0 10px 40px #000; transform: rotate(-1deg); font-family: 'Nanum Pen Script', 'Gaegu', serif; }
+#noteView h3 { margin: 0 0 12px; font-size: 18px; border-bottom: 1px solid rgba(0,0,0,.25); padding-bottom: 6px; }
+#noteView pre { white-space: pre-wrap; font: 16px/1.7 inherit; font-family: inherit; margin: 0; }
+#noteView .close { margin-top: 14px; font-size: 12px; color: #776; text-align: right; }
+#chapter { position: fixed; inset: 0; z-index: 25; display: flex; align-items: center; justify-content: center; pointer-events: none; opacity: 0; transition: opacity 1.2s; background: radial-gradient(ellipse at center, rgba(0,0,0,.6), rgba(0,0,0,.92)); }
+#chapter.black { background: #000; }
+#chapter.on { opacity: 1; }
+#chapter .in { text-align: center; max-width: 80vw; }
+#chapter h2 { font-size: 34px; letter-spacing: .25em; color: #e8e0c8; margin: 0 0 18px; font-weight: 400; }
+#chapter p { white-space: pre-line; color: #b8b0a0; font-size: 17px; line-height: 1.9; margin: 0; }
+.ending p { opacity: 0; animation: fadeUp 1.4s forwards; margin: 8px 0; color: #ddd; font-size: 17px; }
+@keyframes fadeUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 #lockerDark { display: none; background: linear-gradient(180deg, #050505 0 26%, transparent 26% 64%, #050505 64%), linear-gradient(90deg, #050505 0 18%, transparent 18% 82%, #050505 82%); }
 #lockerDark.on { display: block; }
 @keyframes blink { 50% { opacity: 0; } }
@@ -175,6 +193,7 @@ html.pixel .card h1 { font-weight: 700; }
 <div class="layer" id="vignette"></div>
 <canvas class="layer" id="grain" width="320" height="180"></canvas>
 <div class="layer" id="lockerDark"></div>
+<div class="layer" id="bedView"></div>
 <div class="layer" id="locker"></div>
 <div class="layer" id="cam"><div class="frame"></div><div class="rec mono">REC</div><div class="batt mono" id="camBatt">▮▮▮▮ 100%</div><div class="stamp mono" id="camStamp">LOOP 1 · 00:00</div></div>
 <canvas class="layer" id="static" width="160" height="90"></canvas>
@@ -182,10 +201,11 @@ html.pixel .card h1 { font-weight: 700; }
 <div class="layer" id="flash"></div>
 
 <div class="layer" id="hud">
-  <div id="clock"><div class="loop mono" id="loopNo">LOOP 1</div><div class="t mono" id="clockT">00:00</div><div class="sub mono" id="clockSub">/ 07:00</div></div>
+  <div id="clock"><div class="floor" id="floorNo">3층 병동</div><div class="loop mono" id="loopNo">LOOP 1</div><div class="t mono" id="clockT">00:00</div><div class="sub mono" id="clockSub">/ 07:00</div></div>
   <div id="obj"><b>OBJECTIVE</b><span id="objT">길을 익혀라</span></div>
   <div id="team"><div class="h">TEAM</div><div id="teamRows"></div></div>
   <div id="bars">
+    <div class="bl">생명 <span id="hp"><b>♥</b><b>♥</b></span></div>
     <div class="bl">체력</div><div class="bar stam"><i id="stam" style="width:100%"></i></div>
     <div>캠코더 배터리</div><div class="bar"><i id="batt" style="width:100%;background:#9fd18f"></i></div>
   </div>
@@ -200,7 +220,7 @@ html.pixel .card h1 { font-weight: 700; }
   <div id="tags"></div>
 </div>
 
-<div id="map" class="hidden"><div class="paper"><h3>백야병원 3층 — 비상 대피 도면</h3><canvas id="mapC" width="800" height="420"></canvas><div class="note">※ 이 도면에는 현재 위치(▲)와 설치한 동작 감지기(●)만 표시된다. 감지기가 빨갛게 깜빡이면 그 근처에 괴물이 있다.</div></div></div>
+<div id="map" class="hidden"><div class="paper"><h3 id="mapTitle">백야병원 3층 병동 — 비상 대피 도면</h3><canvas id="mapC" width="800" height="460"></canvas><div class="note">※ 이 도면에는 현재 위치(▲)와 설치한 동작 감지기(●)만 표시된다. 감지기가 빨갛게 깜빡이면 그 근처에 괴물이 있다.</div></div></div>
 
 <div id="reset"><canvas id="resetC" width="160" height="90"></canvas><div class="big mono" id="resetBig">◀◀ LOOP 2</div><div class="small" id="resetSmall">처음으로 돌아왔다</div></div>
 
@@ -230,7 +250,9 @@ html.pixel .card h1 { font-weight: 700; }
 </div>
 <div class="screen hidden" id="pause"><div class="card"><h1 style="font-size:36px">클릭해서 계속</h1><div class="tagline">게임은 멈추지 않는다.</div></div></div>
 <div id="topBtns"><button id="installBtn" class="hidden">⬇ 앱으로 설치</button><button id="fsBtn">⛶ 전체화면</button></div>
-<div class="screen hidden" id="won"><div class="card"><h1 style="font-size:46px">탈출</h1><div class="tagline" id="wonT"></div><button id="againBtn">처음부터 (LOOP 1)</button></div></div>
+<div id="noteView" class="hidden"><div class="paper"><h3 id="noteT"></h3><pre id="noteB"></pre><div class="close">E · 클릭 · 움직이면 닫힘</div></div></div>
+<div id="chapter"><div class="in"><h2 id="chapT"></h2><p id="chapB"></p></div></div>
+<div class="screen hidden" id="won"><div class="card"><h1 style="font-size:46px">아침</h1><div class="tagline" id="wonT"></div><button id="againBtn">처음부터 (LOOP 1)</button></div></div>
 
 <script type="importmap">{"imports":{"three":"/lib/three.module.js","three/addons/":"/jsm/"}}</script>
 <script type="module" src="/game.js"></script>
