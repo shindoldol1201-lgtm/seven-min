@@ -73,7 +73,10 @@ function loadFloor(i) {
   const walk = []; for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (!solid(x, y, {}) && !'CFE'.includes(tile(x, y))) walk.push([x, y]);
   ROOM_SPOTS = walk.filter(([x, y]) => (x + y * 3) % 7 === 0);
   learn.heat.fill(0); learn.lockerUse.clear(); learn.tracks = [];
+  G.keptFuses = [];   // 제어반에 이미 끼운 퓨즈는 루프가 바뀌어도 남는다
 }
+// 탈출구가 열리는 시각: 루프가 끝나기 전에는 반드시 열리게
+const openAt = wait => Math.max(G.t + 5, Math.min(G.t + wait, LOOP - 12));
 const START_FLOOR = +process.env.FLOOR || 0;
 const MAX_HP = 2;
 loadFloor(START_FLOOR);
@@ -337,7 +340,7 @@ function startLoop(fresh) {
   G.t = 0; G.st = {}; G.levers = {}; G.synced = false; G.fired = new Set(); G.hands = []; G.resetAt = 0;
   G.sensors = []; G.curTracks = {}; G.curHeat.fill(0); G.curLockers = new Map(); G.recT = 0; G.noiseEvent = null;
   G.phase = 'run';
-  if (FL.kind === 'fuses') { G.st.fuses = FUSES.map(() => 0); G.st.fuseIn = 0; }
+  if (FL.kind === 'fuses') { const kept = G.keptFuses ?? []; G.st.fuses = FUSES.map((_, i) => kept.includes(i) ? -1 : 0); G.st.fuseIn = kept.length; }
   mon = newMonster(); mim = null;
   spawnPlayers();
   const ghosts = learn.tracks[G.loop - 1] ?? null;
@@ -376,7 +379,7 @@ function pullLever(p, which) {
   if (lx == null || !inside(p) || Math.hypot(center(lx) - p.x, center(ly) - p.z) > CELL + 0.9) return;
   if (FL.kind === 'shutter') {
     if (G.st.exitAt) return;
-    G.st.exitAt = G.t + FL.shutterWait; G.st.rage = true; G.levers.A = G.t;
+    G.st.exitAt = openAt(FL.shutterWait); G.st.rage = true; G.levers.A = G.t;
     G.noiseEvent = { x: center(lx), z: center(ly) };
     mon.state = 'investigate'; setGoal(mon, lx, ly + 1); mon.wait = 0;
     broadcast({ t: 'lever', which, ok: true, by: p.id, shutter: true }); broadcast({ t: 'event', e: 'shutter' });
@@ -491,7 +494,7 @@ wss.on('connection', ws => {
       send(p, { t: 'welcome', id: p.id, color: p.color, dev: DEV, len: LOOP, T, lan: lanIPs().map(ip => `${ip}:${PORT}`), online: onlineURL });
       if (G.phase === 'run') {
         const [x, z] = SPAWNS[p.id % SPAWNS.length]; Object.assign(p, { x, z, ry: Math.PI / 2, alive: true, escaped: false, hidden: null, burn: 0, hands: 0, sensors: 0, hp: MAX_HP, invuln: 0 });
-        send(p, { t: 'loop', loop: G.loop, len: LOOP, T, ghosts: learn.tracks[G.loop - 1] ?? null, spawns: { [p.id]: [x, z, p.ry] }, late: true });
+        send(p, { t: 'loop', floor: G.floor, loop: G.loop, len: LOOP, T, ghosts: learn.tracks[G.loop - 1] ?? null, spawns: { [p.id]: [x, z, p.ry] }, late: true });
         for (const h of G.hands) send(p, { t: 'hand', ...h });
         send(p, { t: 'sensors', list: sensorList() });
       }
@@ -534,9 +537,9 @@ wss.on('connection', ws => {
         if (!inside(p) || FL.kind !== 'fuses' || !PANEL || G.st.exitAt) break;
         if (Math.hypot(center(PANEL[0]) - p.x, center(PANEL[1]) - p.z) > CELL + 0.9) break;
         const have = G.st.fuses.filter(Boolean).length;
-        if (have <= G.st.fuseIn) { send(p, { t: 'toast', msg: `퓨즈가 없다. (${G.st.fuseIn}/${FUSES.length})` }); break; }
-        G.st.fuseIn = have; G.noiseEvent = { x: center(PANEL[0]), z: center(PANEL[1]) };
-        if (have >= FUSES.length) { G.st.exitAt = G.t + FL.elevWait; broadcast({ t: 'event', e: 'elevCall' }); }
+        if (have <= G.st.fuseIn && have < FUSES.length) { send(p, { t: 'toast', msg: `퓨즈가 없다. (${G.st.fuseIn}/${FUSES.length})` }); break; }
+        G.st.fuseIn = have; G.keptFuses = G.st.fuses.map((v, i) => v ? i : -1).filter(i => i >= 0); G.noiseEvent = { x: center(PANEL[0]), z: center(PANEL[1]) };
+        if (have >= FUSES.length) { G.st.exitAt = openAt(FL.elevWait); broadcast({ t: 'event', e: 'elevCall' }); }
         broadcast({ t: 'panel', by: p.id, n: have, total: FUSES.length });
         break;
       }

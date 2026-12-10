@@ -564,7 +564,7 @@ function nearestInteract() {
   const near = (o, r = 1.6) => Math.hypot(o.wx - me.x, o.wz - me.z) < r;
   for (const n of world.notes) if (near(n, 1.5)) { const d = Math.hypot(n.wx - me.x, n.wz - me.z); if (d < bd) { bd = d; best = { kind: 'note', o: n, label: `쪽지 읽기 — ${FLOOR.notes[n.i]?.t ?? ''}` }; } }
   for (const f of world.fuses) if (f.g.visible && near(f, 1.7)) { const d = Math.hypot(f.wx - me.x, f.wz - me.z); if (d < bd) { bd = d; best = { kind: 'fuse', o: f, label: '퓨즈 줍기' }; } }
-  if (world.panel) consider(world.panel, 'panel', game.st.exitAt ? null : `퓨즈 끼우기 (${game.st.fuseIn ?? 0}/${world.fuses.length})`);
+  if (world.panel) consider(world.panel, 'panel', game.st.exitAt ? null : (game.st.fuseIn ?? 0) >= world.fuses.length ? '승강기 호출' : `퓨즈 끼우기 (${game.st.fuseIn ?? 0}/${world.fuses.length})`);
   for (const [k, l] of Object.entries(world.levers)) consider(l, 'lever:' + k, game.levers[k] != null ? null : FLOOR.kind === 'shutter' ? '정문 셔터 올리기' : `${k} 레버 당기기`);
   return best && best.label ? best : null;
 }
@@ -702,7 +702,7 @@ function objective(c) {
     if (st.exitOpen) return '승강기가 도착했다 — 서쪽 승강기 홀로';
     if (st.exitAt) return `승강기가 올라오는 중 — ${left} 버텨라`;
     const got = st.fuses?.filter(Boolean).length ?? 0;
-    return got > (st.fuseIn ?? 0) ? `퓨즈 ${got}/3 확보 — 서남쪽 승강기 제어반에 끼워라` : `수술동 어딘가의 퓨즈 3개를 찾아라 (${got}/3)`;
+    return got > (st.fuseIn ?? 0) ? `퓨즈 ${got}/3 확보 — 서남쪽 승강기 제어반에 끼워라 (장착 ${st.fuseIn ?? 0}/3)` : `수술동 어딘가의 퓨즈를 찾아라 — 제어반 장착 ${st.fuseIn ?? 0}/3`;
   }
   if (FLOOR.kind === 'shutter') {
     if (st.exitOpen) return '정문이 열렸다 — 남쪽 현관으로 나가라';
