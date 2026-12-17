@@ -77,9 +77,11 @@ canvas#view { position: fixed; inset: 0; width: 100%; height: 100%; display: blo
 .bar.stam { width: 300px; height: 12px; border-radius: 6px; overflow: hidden; background: rgba(255,255,255,.15); border: 1px solid rgba(255,255,255,.35); box-shadow: 0 0 8px rgba(0,0,0,.8); }
 .bar.stam > i { background: #3ee07a; border-radius: 6px; transition: background .2s; }
 #bars .bl { color: #eee; font-weight: 700; text-shadow: 0 0 6px #000; }
-#hideBox { position: absolute; left: 50%; top: 22%; transform: translateX(-50%); z-index: 4; text-align: center; color: #e8f2ff; font-size: 16px; text-shadow: 0 0 8px #000; }
-#hideBox .hbar { width: 260px; height: 10px; margin: 6px auto 0; border-radius: 5px; overflow: hidden; background: rgba(255,255,255,.15); border: 1px solid rgba(255,255,255,.35); }
-#hideBox .hbar i { display: block; height: 100%; background: #7fc8ff; }
+#hideBox, #actBox { position: absolute; left: 50%; top: 22%; transform: translateX(-50%); z-index: 4; text-align: center; color: #e8f2ff; font-size: 16px; text-shadow: 0 0 8px #000; }
+#hideBox .hbar, #actBox .hbar { width: 260px; height: 10px; margin: 6px auto 0; border-radius: 5px; overflow: hidden; background: rgba(255,255,255,.15); border: 1px solid rgba(255,255,255,.35); }
+#hideBox .hbar i, #actBox .hbar i { display: block; height: 100%; background: #7fc8ff; }
+#actBox .hbar i { background: #ffb020; }
+#runTag { color: #ffb020; font-weight: 700; margin-left: 6px; letter-spacing: .05em; } #btl { color: #9fe0c0; letter-spacing: .1em; }
 #hideBox.warn { color: #ff6b6b; animation: hb .5s infinite alternate; } @keyframes hb { to { opacity: .55; } }
 #prompt { left: 50%; bottom: 120px; transform: translateX(-50%); font-size: 16px; text-shadow: 0 0 8px #000; }
 .key { display: inline-block; min-width: 24px; padding: 0 6px; margin-right: 6px; border: 1px solid rgba(255,255,255,.6); border-radius: 4px; text-align: center; font-size: 13px; }
@@ -141,7 +143,7 @@ html.mobile, html.mobile body { touch-action: none; -webkit-touch-callout: none;
 #touch button.big { width: 76px; height: 76px; font-size: 20px; font-weight: 700; border-color: rgba(224,59,59,.8); }
 #touch button.on { background: rgba(255,255,255,.3); }
 #touch button.act { border-color: #9fd18f; color: #cfeec4; }
-#tBtns [data-b="crouch"] { grid-column: 2; } #tBtns [data-b="sprint"] { grid-column: 3; } #tBtns [data-b="use"] { grid-column: 4; }
+#tBtns [data-b="bottle"] { grid-column: 1; } #tBtns [data-b="crouch"] { grid-column: 2; } #tBtns [data-b="sprint"] { grid-column: 3; } #tBtns [data-b="use"] { grid-column: 4; }
 #tFly { position: absolute; left: 50%; bottom: calc(10px + env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; flex-direction: column; gap: 8px; }
 #rotate { display: none; }
 @media (orientation: portrait) { html.mobile #rotate { display: flex; position: fixed; inset: 0; z-index: 50; background: #050505; color: var(--ink); flex-direction: column; align-items: center; justify-content: center; gap: 12px; font-size: 18px; } html.mobile #rotate div { font-size: 48px; } }
@@ -205,18 +207,19 @@ html.pixel .card h1 { font-weight: 700; }
   <div id="obj"><b>OBJECTIVE</b><span id="objT">길을 익혀라</span></div>
   <div id="team"><div class="h">TEAM</div><div id="teamRows"></div></div>
   <div id="bars">
-    <div class="bl">생명 <span id="hp"><b>♥</b><b>♥</b></span></div>
-    <div class="bl">체력</div><div class="bar stam"><i id="stam" style="width:100%"></i></div>
+    <div class="bl">생명 <span id="hp"><b>♥</b><b>♥</b></span> &nbsp; 유리병 <span id="btl">●●</span></div>
+    <div class="bl">체력 <span id="runTag" class="hidden">▶▶ 달리기 ON</span></div><div class="bar stam"><i id="stam" style="width:100%"></i></div>
     <div>캠코더 배터리</div><div class="bar"><i id="batt" style="width:100%;background:#9fd18f"></i></div>
   </div>
   <div id="hideBox" class="hidden"><div>숨 참는 중 <b id="hideN">20초</b></div><div class="hbar"><i id="hideBar"></i></div></div>
+  <div id="actBox" class="hidden"><div id="actT">밸브 잠그는 중</div><div class="hbar"><i id="actBar"></i></div></div>
   <div id="cross"></div>
   <div id="prompt"></div>
   <div id="toast"></div>
   <div id="sub"></div>
   <div id="sync" class="hidden"><div class="w">동시 작동 창</div><div class="n mono" id="syncN">00:20</div><div class="mono dim" id="syncL" style="font-size:13px">A ○ · B ○</div></div>
   <div id="deadBanner" class="hidden"><b>잔류자</b>괴물은 보이지 않는다. 팀원을 지켜보고 <span class="key">E</span>로 벽에 손자국을 남겨라.</div>
-  <div id="help" class="mono">WASD 이동 · Shift 달리기 · C 웅크리기<br>F 손전등 · 우클릭/Q 캠코더 · E 상호작용 · G 감지기 · M 도면</div>
+  <div id="help" class="mono">WASD 이동 · R 달리기 켜기/끄기 (Shift 누르는 동안) · C 웅크리기<br>F 손전등 · 우클릭/Q 캠코더 · E 상호작용 · G 감지기 · T 유리병 던지기 · M 도면</div>
   <div id="tags"></div>
 </div>
 

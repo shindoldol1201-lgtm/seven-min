@@ -13,6 +13,7 @@ root.innerHTML = `
     <button data-b="map" class="sm">도면</button>
     <button data-b="sensor" class="sm">감지기</button>
     <button data-b="flash" class="sm">손전등</button>
+    <button data-b="bottle" class="sm">병 던지기</button>
     <button data-b="crouch" class="sm">웅크리기</button>
     <button data-b="sprint">달리기</button>
     <button data-b="use" class="big">E</button>
@@ -38,13 +39,11 @@ function moveTouch(e) {
     knob.style.transform = `translate(${dx}px, ${dy}px)`;
     const m = Math.min(1, d / R), dead = m < .15 ? 0 : (m - .15) / .85;
     me.stick.x = d ? dx / Math.min(d, R) * dead : 0; me.stick.y = d ? -dy / Math.min(d, R) * dead : 0;
-    // 끝까지 밀면 자동으로 달리기
-    keys.AutoRun = d >= R * .98;
   }
 }
 function endMove(e) {
   for (const t of e.changedTouches) if (t.identifier === moveId) {
-    moveId = null; me.stick.x = me.stick.y = 0; keys.AutoRun = false;
+    moveId = null; me.stick.x = me.stick.y = 0;
     knob.style.transform = ''; base.classList.remove('on');
   }
 }
@@ -76,7 +75,8 @@ root.querySelectorAll('button').forEach(b => {
     e.preventDefault(); e.stopPropagation(); b.classList.add('on');
     if (navigator.vibrate) navigator.vibrate(8);
     switch (k) {
-      case 'sprint': keys.Sprint = true; break;
+      case 'sprint': g.toggleRun(); break;
+      case 'bottle': g.throwBottle(); break;
       case 'up': keys.Space = true; break;
       case 'down': keys.ControlLeft = true; break;
       case 'use': g.interact(); break;
@@ -89,7 +89,7 @@ root.querySelectorAll('button').forEach(b => {
   };
   const up = e => {
     e.preventDefault(); b.classList.remove('on');
-    if (k === 'sprint') keys.Sprint = false; if (k === 'up') keys.Space = false; if (k === 'down') keys.ControlLeft = false;
+    if (k === 'up') keys.Space = false; if (k === 'down') keys.ControlLeft = false;
   };
   b.addEventListener('touchstart', down, { passive: false });
   b.addEventListener('touchend', up); b.addEventListener('touchcancel', up);
@@ -105,13 +105,12 @@ function sync() {
   btn('flash').classList.toggle('act', me.flash);
   btn('crouch').classList.toggle('act', me.crouch);
   btn('cam').classList.toggle('act', me.cam);
+  btn('sprint').classList.toggle('act', !!me.runMode); btn('sprint').textContent = me.runMode ? '달리기 ON' : '달리기';
   const ghost = !me.alive || me.escaped;
   $('tFly').style.display = run && ghost ? '' : 'none';
   btn('use').textContent = ghost ? '손자국' : 'E';
   btn('sprint').style.display = me.hidden || ghost ? 'none' : '';
-  for (const k of ['cam', 'crouch', 'flash', 'sensor']) btn(k).style.display = ghost ? 'none' : '';
-  if (keys.AutoRun && !keys.Sprint) keys.Sprint = 'auto';
-  if (!keys.AutoRun && keys.Sprint === 'auto') keys.Sprint = false;
+  for (const k of ['cam', 'crouch', 'flash', 'sensor', 'bottle']) btn(k).style.display = ghost ? 'none' : '';
 }
 sync();
 

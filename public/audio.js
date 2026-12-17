@@ -50,6 +50,11 @@ function ambience() {
   const hum = ctx.createOscillator(); hum.type = 'sawtooth'; hum.frequency.value = 120; const hf = ctx.createBiquadFilter(); hf.type = 'bandpass'; hf.frequency.value = 240; hf.Q.value = 8;
   const hg = ctx.createGain(); hg.gain.value = .015; hum.connect(hf); hf.connect(hg); hg.connect(master); hum.start();
   amb = { g, f, hum: hg };
+  // 긴장 드론: 괴물이 가까울수록 커진다
+  { const tg = ctx.createGain(); tg.gain.value = 0; const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 320; lp.connect(tg); tg.connect(master);
+    for (const [fq, ty] of [[55, 'sawtooth'], [58.3, 'sawtooth'], [110.6, 'triangle']]) { const o = ctx.createOscillator(); o.type = ty; o.frequency.value = fq; const og = ctx.createGain(); og.gain.value = .22; o.connect(og); og.connect(lp); o.start(); }
+    const tr = ctx.createOscillator(); tr.frequency.value = 5.5; const trg = ctx.createGain(); trg.gain.value = 120; tr.connect(trg); trg.connect(lp.frequency); tr.start();
+    amb.tension = tg; }
   // 지속음: 불, 물, 잡음
   for (const k of ['fire', 'rain', 'static']) {
     const src = ctx.createBufferSource(); src.buffer = noiseBuf; src.loop = true;
@@ -112,3 +117,35 @@ export function exitOpen() { if (!ctx) return; tone(70, 3, { type: 'sawtooth', g
 export function sensorBeep() { if (!ctx) return; for (let i = 0; i < 3; i++) tone(1320, .09, { type: 'square', g: .05, at: i * .16 }); }
 export function sensorPlace() { if (!ctx) return; tone(880, .08, { type: 'square', g: .04 }); tone(1320, .1, { type: 'square', g: .04, at: .1 }); }
 export function whisper() { if (!ctx) return; const n = noise(1.6, { type: 'bandpass', f: 2400, q: 8, g: .2, attack: .3 }); n.fl.frequency.linearRampToValueAtTime(1600, now() + 1.6); }
+
+// ---------------- 새 효과음 ----------------
+export function glass(x, z) {
+  if (!ctx) return; const p = panner(x, .2, z, 3, .9);
+  noise(.5, { type: 'highpass', f: 3500, g: .9, dest: p });
+  for (let i = 0; i < 9; i++) tone(2500 + Math.random() * 4000, .12 + Math.random() * .25, { type: 'triangle', g: .12, at: Math.random() * .25, dest: p });
+  noise(.15, { f: 400, g: .5, dest: p });
+}
+export function knock(x, z) {
+  if (!ctx) return; const p = panner(x, 1.4, z, 2, 1);
+  for (let i = 0; i < 3; i++) { noise(.12, { f: 300, g: .9, at: i * .42, dest: p }); tone(85, .14, { g: .5, at: i * .42, dest: p, f2: 60 }); }
+}
+export function valveSqueal(x, z, dur = 3) {
+  if (!ctx) return; const p = panner(x, 1.2, z, 4, .7);
+  const o = tone(420, dur, { type: 'sawtooth', g: .07, dest: p, f2: 260, attack: .2 });
+  noise(dur, { type: 'bandpass', f: 1800, q: 6, g: .25, dest: p, attack: .2 });
+  for (let i = 0; i < dur * 3; i++) tone(140, .08, { type: 'square', g: .08, at: i * .33, dest: p });
+}
+export function steamHiss(x, z, dur = 2.5) { if (!ctx) return; const p = panner(x, 1.5, z, 3, 1); noise(dur, { type: 'highpass', f: 2500, g: .5, dest: p, attack: .05 }); }
+export function breath(x, z) {
+  if (!ctx) return; const p = panner(x, 1.8, z, 1.5, 1.3);
+  const a = noise(1.1, { type: 'bandpass', f: 500, q: 2.5, g: .55, dest: p, attack: .35 }); a.fl.frequency.linearRampToValueAtTime(300, now() + 1.1);
+  noise(.9, { type: 'bandpass', f: 380, q: 3, g: .4, at: 1.2, dest: p, attack: .1 });
+  tone(70, 1.2, { type: 'sawtooth', g: .05, dest: p, f2: 55, attack: .3 });
+}
+export function farScream(x, z) {
+  if (!ctx) return; const p = panner(x, 2, z, 8, .5);
+  tone(900, 1.8, { type: 'sawtooth', g: .08, f2: 300, dest: p, attack: .1 }); tone(950, 1.6, { type: 'square', g: .04, f2: 280, dest: p, attack: .1 });
+  noise(1.6, { type: 'bandpass', f: 1400, q: 1.5, g: .2, dest: p, attack: .1 });
+}
+export function whoosh() { if (!ctx) return; const n = noise(.6, { type: 'bandpass', f: 300, q: 1.2, g: .45, attack: .15 }); n.fl.frequency.exponentialRampToValueAtTime(2400, now() + .5); tone(40, .7, { g: .4, f2: 28 }); }
+export function hit() { if (!ctx) return; noise(.25, { f: 900, g: 1.2 }); tone(70, .5, { g: .9, f2: 30 }); }
