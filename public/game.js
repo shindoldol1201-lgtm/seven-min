@@ -226,7 +226,10 @@ let locked = false;
 const monMesh = monster(); monMesh.visible = false; scene.add(monMesh);
 const mon = { x: 0, z: 0, ry: 0, tx: 0, tz: 0, try: 0, mv: 0, stepD: 0, last: null, hb: 0, s: 'sleep' };
 const jump = monster(); jump.position.set(0, -2.32, -1.12); jump.visible = false; camera.add(jump);
-{ const jl = new THREE.PointLight(0xff7050, 2.2, 2.5, 1.5); jl.position.set(.1, 1.75, 1.45); jump.add(jl); }
+{ // 얼굴이 화면 한가운데 오도록 맞춘다 (모델마다 머리 위치가 다르므로 계산)
+  jump.updateMatrixWorld(true); const hp = jump.worldToLocal(jump.userData.head.getWorldPosition(new THREE.Vector3()));
+  const want = new THREE.Vector3(0, 0, -.52).sub(jump.position); jump.position.add(want.sub(hp));
+  const jl = new THREE.PointLight(0xff7050, 2.2, 2.5, 1.5); jl.position.set(hp.x + .1, hp.y + .05, hp.z + .4); jump.add(jl); }
 const noiseTex = tex.noise(), noiseMat = new THREE.MeshBasicMaterial({ map: noiseTex });
 let mimMesh = null, mimFor = null;
 const mimState = { x: 0, z: 0, ry: 0 };

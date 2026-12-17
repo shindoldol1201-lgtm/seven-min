@@ -149,7 +149,9 @@ DEV=1 npm start
 server.js          서버 권위 20Hz 틱: 타이머, 이벤트, 괴물 AI, 학습 데이터, 판정
 shared/map.js      맵 격자(40×21칸, 칸당 2m), 이벤트 시각, 충돌·시야 함수 — 서버와 클라이언트 공용
 public/game.js     Three.js 1인칭 렌더링, 입력, 네트워크, HUD, 연출
-public/chars.js    유기적 캐릭터·괴물·소품 (고화질)
+public/chars.js    캐릭터·괴물(Blender 모델 로드 + 뼈 애니메이션)·소품
+public/models/     human.glb, monster.glb — tools/build_chars.py 로 생성
+tools/build_chars.py  Blender(bpy) 스크립트: 뼈대 선 → Skin 모디파이어 → Subdivision 2단계 → 자동 가중치 → glTF
 public/pbr.js      절차적 PBR 텍스처 (색·요철·거칠기)
 public/arch.js     걸레받이·손잡이·문틀·배관 등 건축 디테일
 public/models.js   표지판·불꽃·손자국 텍스처
@@ -182,6 +184,20 @@ public/audio.js    WebAudio 절차적 사운드 (3D 괴물 발소리, 심장박�
 - 잔상을 보고 "아 저기서 죽었지" 같은 대화가 자연스럽게 나오는가?
 - L4 복제체를 처음 봤을 때 디스코드로 "너 어디야?"가 나오는가? 아니면 그냥 당하는가?
 - 괴물 추격 속도는 L1이 4.3m/s, 루프마다 +0.12다. 달리기는 5.1m/s에 6.5초까지다. 이 차이가 너무 쉬운지 어려운지 본다.
+
+## 캐릭터 모델 다시 만들기
+
+사람과 괴물은 Blender 로 만든 매끈한 한 덩어리 메시(뼈 포함)다. 모양을 바꾸려면 `tools/build_chars.py` 의 점·반지름을 고치고 다시 생성한다.
+
+```bash
+python3 -m venv bl && bl/bin/pip install bpy
+```
+
+```bash
+bl/bin/python tools/build_chars.py
+```
+
+`public/models/` 의 파일이 새로 써진다. 주소 뒤에 `?oldchars` 를 붙이면 예전 절차적 모델로 비교해 볼 수 있다.
 
 ## 화면 모드
 

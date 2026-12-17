@@ -3,6 +3,40 @@ import * as THREE from '/lib/three.module.js';
 import { RoundedBoxGeometry } from '/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeVertices } from '/jsm/utils/BufferGeometryUtils.js';
 import { PBR } from './pbr.js';
+import { GLTFLoader } from '/jsm/loaders/GLTFLoader.js';
+import * as SkeletonUtils from '/jsm/utils/SkeletonUtils.js';
+
+// Blender 로 만든 매끈한 몸(스킨 메시 + 뼈). tools/build_chars.py 로 생성. 실패하면 예전 절차적 모델로.
+let GLB = null;
+if (!/[?&]oldchars/.test(location.search)) {
+  try {
+    const L = new GLTFLoader();
+    const [h, m] = await Promise.all([L.loadAsync('/models/human.glb'), L.loadAsync('/models/monster.glb')]);
+    GLB = { human: h.scene, monster: m.scene };
+  } catch (e) { console.warn('캐릭터 모델 로드 실패, 기본 모델 사용', e); }
+}
+// 템플릿 복제 → 재질 교체 → 뼈 목록
+function rigged(tpl, matOf) {
+  const root = SkeletonUtils.clone(tpl), bones = {};
+  root.traverse(o => {
+    if (o.isBone) bones[o.name] = o;
+    if (o.isMesh) { o.material = matOf(o.material.name); o.castShadow = o.receiveShadow = true; o.frustumCulled = false; }
+  });
+  root.updateMatrixWorld(true);
+  return { root, bones };
+}
+// 예전 관절(피벗) 회전을 뼈에 옮긴다. 피벗 회전 q 는 모델 축 기준이므로 뼈의 기본 자세 W 로 바꿔서 적용.
+function driver(g, bones, pairs) {
+  const items = pairs.map(([p, n]) => { const b = bones[n], W = b.getWorldQuaternion(new THREE.Quaternion()); return { p, b, rest: b.quaternion.clone(), W, Wi: W.clone().invert() }; });
+  const t = new THREE.Quaternion();
+  const sync = () => { for (const it of items) { t.copy(it.Wi).multiply(it.p.quaternion).multiply(it.W); it.b.quaternion.copy(it.rest).multiply(t); } };
+  // 장면 행렬 갱신 직전에 맞춰 준다 (g 의 첫 자식이라 뼈보다 먼저 불림)
+  const s = new THREE.Object3D(); s.updateMatrixWorld = function (f) { sync(); THREE.Object3D.prototype.updateMatrixWorld.call(this, f); };
+  g.add(s); g.children.unshift(g.children.pop());
+}
+// 모델 좌표에 만든 물체를 뼈에 붙인다
+const stick = (bone, obj) => { bone.attach(obj); return obj; };
+const P = () => new THREE.Object3D();
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 export const Mat = (o = {}) => new THREE.MeshStandardMaterial({
@@ -68,7 +102,10 @@ function hand(parent, mat, s = 1, long = 1) {
 }
 
 // ---------------- 사람 ----------------
-export function human(color, o = {}) {
+export function human(color, o = {}) { return GLB ? humanGLB(color, o) : humanOld(color, o); }
+export function monster() { return GLB ? monsterGLB() : monsterOld(); }
+
+function humanOld(color, o = {}) {
   const g = new THREE.Group(), body = new THREE.Group(); g.add(body);
   const ghost = o.mat;
   const jacket = ghost ?? Mat({ color: 0xffffff, tex: PBR.fabric(new THREE.Color(color).multiplyScalar(.7).getHex(), 1), r: .85, bump: 1 });
@@ -129,7 +166,7 @@ export function human(color, o = {}) {
 }
 
 // ---------------- 괴물 ----------------
-export function monster() {
+function monsterOld() {
   const g = new THREE.Group(), body = new THREE.Group(); g.add(body);
   const skin = Mat({ tex: PBR.flesh(), r: .62, bump: 2.5, env: .06 });
   const dark = Mat({ color: 0x0a0605, r: .9 });
@@ -184,6 +221,79 @@ export function monster() {
   return g;
 }
 
+function flashlight(ghost) {
+  const outer = new THREE.Group(), fl = new THREE.Group(); outer.add(fl); outer.userData.inner = fl;
+  const flb = new THREE.Mesh(new THREE.CylinderGeometry(.02, .02, .17, 20), ghost ?? Mat({ color: 0x202224, m: .7, r: .35, env: .4 })); flb.rotation.x = Math.PI / 2; fl.add(flb);
+  const flh = new THREE.Mesh(new THREE.CylinderGeometry(.03, .022, .05, 20), ghost ?? Mat({ color: 0x2a2c2e, m: .8, r: .3, env: .4 })); flh.rotation.x = Math.PI / 2; flh.position.z = .1; fl.add(flh);
+  const lens = new THREE.Mesh(new THREE.CircleGeometry(.026, 20), ghost ?? new THREE.MeshBasicMaterial({ color: 0xfff6dd })); lens.position.z = .126; fl.add(lens);
+  return fl;
+}
+
+// ---------------- 사람 (Blender 모델) ----------------
+function humanGLB(color, o = {}) {
+  const g = new THREE.Group(), body = new THREE.Group();
+  const ghost = o.mat;
+  const M = {
+    jacket: ghost ?? Mat({ color: 0xffffff, tex: PBR.fabric(new THREE.Color(color).multiplyScalar(.7).getHex(), 1), r: .85, bump: 1 }),
+    pants: ghost ?? Mat({ tex: PBR.fabric(0x2c3038, 2), r: .9, bump: 1 }),
+    skin: ghost ?? Mat({ tex: PBR.skin(), r: .55, bump: .4 }),
+    shoe: ghost ?? Mat({ color: 0x1a1a1c, r: .5, env: .15 }),
+  };
+  const { root, bones } = rigged(GLB.human, n => M[n] ?? M.jacket);
+  body.add(root);
+  const H = bones.head;
+  if (!ghost) {
+    const at = (mesh, x, y, z) => { mesh.position.set(x, y, z); return stick(H, mesh); };
+    const hairM = Mat({ color: 0x15100c, r: .55, env: .2 });
+    const hair = new THREE.Mesh(new THREE.SphereGeometry(1, 36, 22, 0, Math.PI * 2, 0, Math.PI * .55), hairM);
+    hair.scale.set(.097, .102, .108); hair.rotation.x = -.75; at(hair, 0, 1.672, -.006);
+    const eyeM = Mat({ color: 0x0c0a08, r: .15, env: .5 }), white = Mat({ color: 0xd8d2c8, r: .3 });
+    for (const sx of [-1, 1]) {
+      const w = new THREE.Mesh(new THREE.SphereGeometry(.013, 14, 10), white); w.scale.set(1.2, .75, .5); at(w, sx * .036, 1.682, .098);
+      at(new THREE.Mesh(new THREE.SphereGeometry(.0075, 12, 8), eyeM), sx * .036, 1.682, .103);
+      const b = new THREE.Mesh(new RoundedBoxGeometry(.034, .008, .012, 1, .003), Mat({ color: 0x1a120c, r: .8 })); b.rotation.z = -sx * .12; at(b, sx * .037, 1.704, .099);
+      const ear = new THREE.Mesh(new THREE.SphereGeometry(.022, 14, 10), M.skin); ear.scale.set(.45, 1, .75); at(ear, sx * .088, 1.668, -.008);
+    }
+    const nose = new THREE.Mesh(new THREE.SphereGeometry(.016, 14, 10), M.skin); nose.scale.set(.85, 1.3, 1); at(nose, 0, 1.66, .103);
+    const lip = new THREE.Mesh(new RoundedBoxGeometry(.032, .008, .012, 1, .003), Mat({ color: 0x8a4a40, r: .5 })); at(lip, 0, 1.618, .096);
+  }
+  const fl = flashlight(ghost); fl.position.set(.29, .79, .04); stick(bones.handR, fl);
+  g.add(body);
+  const u = { body, legL: P(), legR: P(), kneeL: P(), kneeR: P(), armL: P(), armR: P(), elbowL: P(), elbowR: P(), head: H, phase: Math.random() * 6, crouch: 0, flash: fl };
+  driver(g, bones, [[u.legL, 'thighL'], [u.legR, 'thighR'], [u.kneeL, 'shinL'], [u.kneeR, 'shinR'], [u.armL, 'upperarmL'], [u.armR, 'upperarmR'], [u.elbowL, 'forearmL'], [u.elbowR, 'forearmR']]);
+  g.userData = u;
+  return g;
+}
+
+// ---------------- 괴물 (Blender 모델) ----------------
+function monsterGLB() {
+  const g = new THREE.Group(), body = new THREE.Group();
+  const skin = Mat({ tex: PBR.flesh(), r: .78, bump: 2.2, env: .05 });
+  const dark = Mat({ color: 0x0a0605, r: .9 });
+  const { root, bones } = rigged(GLB.monster, () => skin);
+  body.add(root);
+  const H = bones.head, Y0 = 1.36;
+  const at = (bone, mesh, x, y, z) => { mesh.position.set(x, y, z); return stick(bone, mesh); };
+  // 움푹 꺼진 눈구멍, 희미한 눈, 찢어진 입과 이빨
+  const eyeM = new THREE.MeshBasicMaterial({ color: 0xffd8a0, fog: false });
+  for (const sx of [-1, 1]) {
+    const sock = new THREE.Mesh(new THREE.SphereGeometry(.016, 16, 12), dark); sock.scale.set(1, 1.2, .6); at(H, sock, sx * .032, 2.448, .074);
+    at(H, new THREE.Mesh(new THREE.SphereGeometry(.0034, 8, 6), eyeM), sx * .032, 2.445, .085);
+  }
+  const mouth = new THREE.Mesh(new THREE.SphereGeometry(.02, 16, 12), dark); mouth.scale.set(.8, 1.9, .5); at(H, mouth, 0, 2.358, .064);
+  const toothM = Mat({ color: 0xcfc4a4, r: .4 });
+  for (let i = 0; i < 6; i++) {
+    const x = -.017 + i * .0068, t = new THREE.Mesh(new THREE.ConeGeometry(.0035, .014 + (i % 2) * .006, 6), toothM); t.rotation.x = Math.PI; at(H, t, x * .8, 2.384, .093 - Math.abs(x) * .4);
+    const b = new THREE.Mesh(new THREE.ConeGeometry(.003, .012, 6), toothM); at(H, b, (x + .003) * .8, 2.33, .088 - Math.abs(x) * .4);
+  }
+  g.add(body);
+  const u = { body, legL: P(), legR: P(), kneeL: P(), kneeR: P(), armL: P(), armR: P(), elbowL: P(), elbowR: P(), torso: P(), neck: P(), head: H, phase: 0 };
+  u.torso.rotation.x = .75; u.neck.rotation.z = .45; u.neck.rotation.x = -.5;
+  driver(g, bones, [[u.legL, 'thighL'], [u.legR, 'thighR'], [u.kneeL, 'shinL'], [u.kneeR, 'shinR'], [u.torso, 'spine'], [u.neck, 'neck'], [u.armL, 'upperarmL'], [u.armR, 'upperarmR'], [u.elbowL, 'forearmL'], [u.elbowR, 'forearmR']]);
+  g.userData = u;
+  return g;
+}
+
 export function animateWalk(h, speed, dt, monsterLike = false) {
   const u = h.userData;
   const k = Math.min(1, speed / 3);
@@ -201,6 +311,7 @@ export function animateWalk(h, speed, dt, monsterLike = false) {
     u.body.position.y = -.16 + Math.abs(Math.sin(u.phase)) * .05 * k;
   } else {
     u.armL.rotation.x = -sw * .7; u.armR.rotation.x = u.flashOn ? -1.25 : sw * .7;
+    const fi = u.flash?.userData.inner; if (fi) fi.rotation.x = u.flashOn ? 1.4 : .2;
     if (u.elbowL) { u.elbowL.rotation.x = -.25 - Math.max(0, -sw) * .4; u.elbowR.rotation.x = u.flashOn ? -.15 : -.25 - Math.max(0, sw) * .4; }
     u.body.position.y = -u.crouch * .42 + Math.abs(Math.sin(u.phase)) * .03 * k;
     u.legL.rotation.x += -u.crouch * 1.15; u.legR.rotation.x += -u.crouch * .95;
