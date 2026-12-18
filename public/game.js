@@ -3,7 +3,7 @@ import { MAP, W, H, CELL, WALL_H, BASE_LOOP, ROOMS, FLOOR, FLOOR_I, FLOORS, ENDI
 import * as S from './audio.js';
 import { PIXEL } from './style.js';
 import { M, Glow, tex } from './models.js';
-import { Mat, human, monster, animateWalk, locker, bed, desk, leverBox, rubble, sensorDevice } from './chars.js';
+import { Mat, human, monster, animateWalk, locker, bed, desk, leverBox, rubble, sensorDevice, prop } from './chars.js';
 import { PBR } from './pbr.js';
 import { buildArch, fixtureHousing } from './arch.js';
 const HD = !PIXEL;
@@ -626,12 +626,16 @@ function setLockerView(on) {
 const steamTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d'); const g = x.createRadialGradient(32, 32, 2, 32, 32, 31); g.addColorStop(0, 'rgba(235,240,245,.9)'); g.addColorStop(1, 'rgba(235,240,245,0)'); x.fillStyle = g; x.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })();
 function valveModel() {
   const g = new THREE.Group(), iron = Mat({ color: 0x4a4440, m: .8, r: .45, env: .4 }), red = Mat({ color: 0x9a1810, m: .5, r: .4, env: .4 });
-  const pipe = new THREE.Mesh(new THREE.CylinderGeometry(.09, .09, WALL_H, 16), iron); pipe.position.set(0, WALL_H / 2, -.42); g.add(pipe);
-  const stub = new THREE.Mesh(new THREE.CylinderGeometry(.06, .06, .42, 12), iron); stub.rotation.x = Math.PI / 2; stub.position.set(0, 1.25, -.21); g.add(stub);
+  const body = prop('valve', n => ({ iron, gauge: Mat({ color: 0xd8d4c8, r: .3 }) })[n]);
   const wheel = new THREE.Group(); wheel.position.set(0, 1.25, .02); g.add(wheel);
-  wheel.add(new THREE.Mesh(new THREE.TorusGeometry(.3, .035, 10, 32), red));
-  for (const a of [0, Math.PI / 2]) { const sp = new THREE.Mesh(new THREE.BoxGeometry(.6, .04, .04), red); sp.rotation.z = a; wheel.add(sp); }
-  const gauge = new THREE.Mesh(new THREE.CylinderGeometry(.11, .11, .05, 20), Mat({ color: 0xd8d4c8, r: .3 })); gauge.rotation.x = Math.PI / 2; gauge.position.set(.32, 1.75, -.3); g.add(gauge);
+  if (body) { g.add(body); wheel.add(prop('valve_wheel', () => red)); }
+  else {
+    const pipe = new THREE.Mesh(new THREE.CylinderGeometry(.09, .09, WALL_H, 16), iron); pipe.position.set(0, WALL_H / 2, -.42); g.add(pipe);
+    const stub = new THREE.Mesh(new THREE.CylinderGeometry(.06, .06, .42, 12), iron); stub.rotation.x = Math.PI / 2; stub.position.set(0, 1.25, -.21); g.add(stub);
+    wheel.add(new THREE.Mesh(new THREE.TorusGeometry(.3, .035, 10, 32), red));
+    for (const a of [0, Math.PI / 2]) { const sp = new THREE.Mesh(new THREE.BoxGeometry(.6, .04, .04), red); sp.rotation.z = a; wheel.add(sp); }
+    const gauge = new THREE.Mesh(new THREE.CylinderGeometry(.11, .11, .05, 20), Mat({ color: 0xd8d4c8, r: .3 })); gauge.rotation.x = Math.PI / 2; gauge.position.set(.32, 1.75, -.3); g.add(gauge);
+  }
   const lamp = new THREE.Mesh(new THREE.SphereGeometry(.05, 12, 8), new THREE.MeshBasicMaterial({ color: 0xff3020 })); lamp.position.set(-.3, 1.75, -.32); g.add(lamp);
   const glow = new THREE.PointLight(0xff4020, 1.4, 4, 2); glow.position.set(-.3, 1.75, 0); g.add(glow);
   g.userData = { wheel, lamp, glow };

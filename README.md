@@ -150,7 +150,8 @@ server.js          서버 권위 20Hz 틱: 타이머, 이벤트, 괴물 AI, 학�
 shared/map.js      맵 격자(40×21칸, 칸당 2m), 이벤트 시각, 충돌·시야 함수 — 서버와 클라이언트 공용
 public/game.js     Three.js 1인칭 렌더링, 입력, 네트워크, HUD, 연출
 public/chars.js    캐릭터·괴물(Blender 모델 로드 + 뼈 애니메이션)·소품
-public/models/     human.glb, monster.glb — tools/build_chars.py 로 생성
+public/models/     human.glb, monster.glb (tools/build_chars.py), props.glb (tools/build_props.py)
+tools/build_props.py  Blender 스크립트: 사물함·침대·책상·레버 함·증기 밸브 (둥근 모서리 + 부드러운 음영)
 tools/build_chars.py  Blender(bpy) 스크립트: 뼈대 선 → Skin 모디파이어 → Subdivision 2단계 → 자동 가중치 → glTF
 public/pbr.js      절차적 PBR 텍스처 (색·요철·거칠기)
 public/arch.js     걸레받이·손잡이·문틀·배관 등 건축 디테일
@@ -197,7 +198,7 @@ python3 -m venv bl && bl/bin/pip install bpy
 bl/bin/python tools/build_chars.py
 ```
 
-`public/models/` 의 파일이 새로 써진다. 주소 뒤에 `?oldchars` 를 붙이면 예전 절차적 모델로 비교해 볼 수 있다.
+`public/models/` 의 파일이 새로 써진다. 소품은 `bl/bin/python tools/build_props.py`. 주소 뒤에 `?oldchars` (캐릭터) 또는 `?oldprops` (소품) 를 붙이면 예전 절차적 모델로 비교해 볼 수 있다.
 
 ## 화면 모드
 

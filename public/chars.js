@@ -15,6 +15,22 @@ if (!/[?&]oldchars/.test(location.search)) {
     GLB = { human: h.scene, monster: m.scene };
   } catch (e) { console.warn('캐릭터 모델 로드 실패, 기본 모델 사용', e); }
 }
+// 소품 (tools/build_props.py): 둥근 모서리·부드러운 음영
+let PROPS = null;
+if (!/[?&]oldprops/.test(location.search)) {
+  try { PROPS = (await new GLTFLoader().loadAsync('/models/props.glb')).scene; }
+  catch (e) { console.warn('소품 모델 로드 실패, 기본 모델 사용', e); }
+}
+// 이름으로 소품 복제 (모양은 공유), 재질은 이름별로 교체. 없으면 null.
+export function prop(name, matOf) {
+  const src = PROPS?.getObjectByName(name); if (!src) return null;
+  const o = src.clone(); o.position.set(0, 0, 0); o.rotation.set(0, 0, 0); o.scale.set(1, 1, 1);
+  o.traverse(m => { if (m.isMesh) { m.material = matOf(m.material.name) ?? m.material; m.castShadow = m.receiveShadow = true; } });
+  return o;
+}
+const shared = {};
+const sm = (k, f) => shared[k] ??= f();
+
 // 템플릿 복제 → 재질 교체 → 뼈 목록
 function rigged(tpl, matOf) {
   const root = SkeletonUtils.clone(tpl), bones = {};
@@ -322,6 +338,10 @@ export function animateWalk(h, speed, dt, monsterLike = false) {
 
 // ---------------- 소품 ----------------
 export function locker() {
+  if (PROPS) {
+    const M = sm('locker', () => ({ metal: Mat({ tex: PBR.metal(), m: .55, r: .5, env: .35, bump: .8 }), dark: Mat({ color: 0x08090a, r: .9 }), handle: Mat({ color: 0x9a9a98, m: .9, r: .25, env: .6 }), plate: Mat({ color: 0xcfc6a8, r: .6 }) }));
+    const g = new THREE.Group(); g.add(prop('locker', n => M[n])); return g;
+  }
   const g = new THREE.Group(), mat = Mat({ tex: PBR.metal(), m: .55, r: .5, env: .35, bump: .8 });
   const body = new THREE.Mesh(new RoundedBoxGeometry(1.7, 2.2, 1.3, 3, .03), mat); body.position.y = 1.1; body.castShadow = body.receiveShadow = true; g.add(body);
   const dark = Mat({ color: 0x08090a, r: .9 }), handleM = Mat({ color: 0x9a9a98, m: .9, r: .25, env: .6 });
@@ -334,6 +354,15 @@ export function locker() {
   return g;
 }
 export function bed() {
+  if (PROPS) {
+    const g = new THREE.Group();
+    const M = sm('bed', () => ({ frame: Mat({ color: 0xa8aeae, m: .7, r: .35, env: .4 }), wheel: Mat({ color: 0x1a1a1a, r: .6 }), blanket: Mat({ tex: PBR.cloth([120, 140, 160], 4), r: .95, side: THREE.DoubleSide }) }));
+    const sheet = Mat({ tex: PBR.cloth(Math.random() < .3 ? [150, 136, 112] : [206, 204, 194], (Math.random() * 9) | 0), r: .95, bump: 1 });
+    const mm = n => n === 'sheet' ? sheet : M[n];
+    for (const n of ['bed_frame', 'bed_mattress', 'bed_pillow', 'bed_blanket']) g.add(prop(n, mm));
+    if (Math.random() < .4) { const st = new THREE.Mesh(new THREE.CircleGeometry(.22, 24), Mat({ color: 0x3a0808, r: .25, env: .3 })); st.rotation.x = -Math.PI / 2; st.position.set((Math.random() - .5) * .4, .695, -.35 + Math.random() * .2); g.add(st); }
+    return g;
+  }
   const g = new THREE.Group();
   const frame = Mat({ color: 0xa8aeae, m: .7, r: .35, env: .4 });
   const sheet = Mat({ tex: PBR.cloth(Math.random() < .3 ? [150, 136, 112] : [206, 204, 194], (Math.random() * 9) | 0), r: .95, bump: 1 });
@@ -354,6 +383,14 @@ export function bed() {
   return g;
 }
 export function desk() {
+  if (PROPS) {
+    const g = new THREE.Group();
+    const M = sm('desk', () => ({ wood: Mat({ tex: PBR.wood(), r: .65, env: .15 }), top: Mat({ color: 0xd8d0c0, r: .35, env: .3 }), dark: Mat({ color: 0x1a1816, r: .8 }), case: Mat({ color: 0xcac4b4, r: .5 }), screen: Mat({ color: 0x0a120e, r: .1, env: .6, e: 0x041008 }) }));
+    g.add(prop('desk', n => M[n]));
+    if (Math.random() < .6) g.add(prop('desk_monitor', n => M[n]));
+    for (let i = 0; i < 6; i++) { const pp = new THREE.Mesh(new THREE.BoxGeometry(.21, .002, .3), Mat({ color: 0xe8e4d8, r: .9 })); pp.position.set(-.5 + Math.random() * .4, 1.107 + i * .003, Math.random() * .3 - .15); pp.rotation.y = Math.random() - .5; g.add(pp); }
+    return g;
+  }
   const g = new THREE.Group(), wood = Mat({ tex: PBR.wood(), r: .65, env: .15 });
   const top = new THREE.Mesh(new RoundedBoxGeometry(2, 1.06, 1.2, 3, .02), wood); top.position.y = .53; top.castShadow = top.receiveShadow = true; g.add(top);
   const counter = new THREE.Mesh(new RoundedBoxGeometry(2.08, .05, 1.3, 3, .02), Mat({ color: 0xd8d0c0, r: .35, env: .3 })); counter.position.y = 1.08; g.add(counter);
@@ -382,14 +419,20 @@ export function sensorDevice() {
 export function leverBox(label, signTex) {
   const g = new THREE.Group();
   const paint = Mat({ tex: PBR.metal([84, 92, 78]), m: .5, r: .5, env: .3, bump: .8 });
-  const cab = new THREE.Mesh(new RoundedBoxGeometry(1.4, 2.0, .6, 3, .04), paint); cab.position.set(0, 1.0, 0); cab.castShadow = cab.receiveShadow = true; g.add(cab);
-  const door = new THREE.Mesh(new RoundedBoxGeometry(1.2, 1.2, .03, 2, .01), paint); door.position.set(0, .7, .31); g.add(door);
-  for (const x of [-.55, .55]) { const hinge = new THREE.Mesh(new THREE.CylinderGeometry(.018, .018, .12, 10), Mat({ color: 0x777777, m: .9, r: .3, env: .5 })); hinge.position.set(x, 1.2, .33); g.add(hinge); }
-  const warn = new THREE.Mesh(new THREE.PlaneGeometry(.3, .3), Mat({ color: 0xd8b020, r: .6 })); warn.position.set(-.35, .7, .327); warn.rotation.z = Math.PI / 4; g.add(warn);
+  const cabP = prop('lever_cab', n => ({ paint, steel: Mat({ color: 0x777777, m: .9, r: .3, env: .5 }), dark: Mat({ color: 0x1c1c1c, m: .6, r: .4 }) })[n]);
+  if (cabP) {
+    g.add(cabP);
+    const warn = new THREE.Mesh(new THREE.PlaneGeometry(.3, .3), Mat({ color: 0xd8b020, r: .6 })); warn.position.set(-.35, .7, .337); warn.rotation.z = Math.PI / 4; g.add(warn);
+  } else {
+    const cab = new THREE.Mesh(new RoundedBoxGeometry(1.4, 2.0, .6, 3, .04), paint); cab.position.set(0, 1.0, 0); cab.castShadow = cab.receiveShadow = true; g.add(cab);
+    const door = new THREE.Mesh(new RoundedBoxGeometry(1.2, 1.2, .03, 2, .01), paint); door.position.set(0, .7, .31); g.add(door);
+    for (const x of [-.55, .55]) { const hinge = new THREE.Mesh(new THREE.CylinderGeometry(.018, .018, .12, 10), Mat({ color: 0x777777, m: .9, r: .3, env: .5 })); hinge.position.set(x, 1.2, .33); g.add(hinge); }
+    const warn = new THREE.Mesh(new THREE.PlaneGeometry(.3, .3), Mat({ color: 0xd8b020, r: .6 })); warn.position.set(-.35, .7, .327); warn.rotation.z = Math.PI / 4; g.add(warn);
+  }
   const plate = new THREE.Mesh(new THREE.PlaneGeometry(.9, .28), new THREE.MeshBasicMaterial({ map: signTex })); plate.position.set(0, 1.75, .305); g.add(plate);
-  const conduit = new THREE.Mesh(new THREE.CylinderGeometry(.04, .04, 1.2, 14), Mat({ color: 0x5a5c58, m: .8, r: .4, env: .3 })); conduit.position.set(.5, 2.6, -.1); g.add(conduit);
+  if (!cabP) { const conduit = new THREE.Mesh(new THREE.CylinderGeometry(.04, .04, 1.2, 14), Mat({ color: 0x5a5c58, m: .8, r: .4, env: .3 })); conduit.position.set(.5, 2.6, -.1); g.add(conduit); }
   const pivot = new THREE.Group(); pivot.position.set(0, 1.1, .35); g.add(pivot);
-  const base = new THREE.Mesh(new THREE.CylinderGeometry(.08, .08, .1, 20), Mat({ color: 0x2a2a2a, m: .8, r: .35 })); base.rotation.x = Math.PI / 2; base.position.set(0, 1.1, .32); g.add(base);
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(.08, .08, .1, 20), Mat({ color: 0x2a2a2a, m: .8, r: .35 })); base.rotation.x = Math.PI / 2; base.position.set(0, 1.1, .32); if (!cabP) g.add(base);
   const arm = new THREE.Mesh(new THREE.CylinderGeometry(.03, .035, .55, 16), Mat({ color: 0x2a2a2a, m: .8, r: .3, env: .4 })); arm.position.y = .25; pivot.add(arm);
   const knob = new THREE.Mesh(new THREE.SphereGeometry(.07, 24, 16), Mat({ color: 0xb02020, r: .3, env: .4 })); knob.position.y = .53; pivot.add(knob);
   pivot.rotation.x = -.5;
