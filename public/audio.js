@@ -149,3 +149,15 @@ export function farScream(x, z) {
 }
 export function whoosh() { if (!ctx) return; const n = noise(.6, { type: 'bandpass', f: 300, q: 1.2, g: .45, attack: .15 }); n.fl.frequency.exponentialRampToValueAtTime(2400, now() + .5); tone(40, .7, { g: .4, f2: 28 }); }
 export function hit() { if (!ctx) return; noise(.25, { f: 900, g: 1.2 }); tone(70, .5, { g: .9, f2: 30 }); }
+// 먹히는 소리: 우두둑 씹는 소리 / 젖은 소리 / 낮은 그르렁
+export function crunch(g = 1) {
+  if (!ctx) return;
+  for (let i = 0; i < 5; i++) noise(.05 + Math.random() * .05, { type: 'bandpass', f: 1400 + Math.random() * 2400, q: 2, g: .9 * g, at: i * (.025 + Math.random() * .03) });
+  noise(.35, { type: 'lowpass', f: 380, g: .7 * g, attack: .02 });
+  tone(55 + Math.random() * 20, .4, { type: 'square', g: .25 * g, f2: 32 });
+}
+export function growl(dur = 2.6) {
+  if (!ctx) return;
+  const o = tone(52, dur, { type: 'sawtooth', g: .35, attack: .2 }); const l = ctx.createOscillator(), lg = ctx.createGain(); l.frequency.value = 13; lg.gain.value = 14; l.connect(lg); lg.connect(o.frequency); l.start(); l.stop(now() + dur);
+  noise(dur, { type: 'bandpass', f: 260, q: 3, g: .5, attack: .2 });
+}

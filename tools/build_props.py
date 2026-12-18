@@ -177,6 +177,25 @@ for i in range(12):                                     # 손잡이 굴곡
     a = i * math.pi / 6; W.append(sphere(.04, (math.cos(a) * .3, math.sin(a) * .3, 0), 'red', (1, 1, 1), 12, 8))
 made.append(finish(W, 'valve_wheel'))
 
+
+# ---------------- 비상구 문 (바닥 중앙 원점, 앞 +z) ----------------
+Dr = [box((1.62, 2.26, .07), (0, 1.13, 0), 'door', .02),
+      box((.1, 2.4, .16), (-.86, 1.2, 0), 'frame', .025), box((.1, 2.4, .16), (.86, 1.2, 0), 'frame', .025),
+      box((1.82, .12, .16), (0, 2.42, 0), 'frame', .025),
+      box((1.4, .3, .012), (0, .2, .04), 'steel', .004),                 # 발판
+      box((.36, .5, .02), (.45, 1.72, .036), 'frame', .008),             # 창틀
+      box((.3, .44, .012), (.45, 1.72, .04), 'glass', .002)]
+for x in (-.6, .6): Dr.append(box((.05, .08, .08), (x, 1.02, .07), 'steel', .015))
+Dr.append(cyl(.025, 1.2, (0, 1.02, .11), 'steel', 'x', 20))             # 비상 손잡이(푸시바)
+for y in (.35, 1.2, 2.0): Dr.append(cyl(.018, .12, (-.8, y, .05), 'steel', 'y', 12))
+made.append(finish(Dr, 'exit_door'))
+
+# ---------------- 형광등 갓 ----------------
+Fx = [box((1.4, .09, .34), (0, .03, 0), 'housing', .03, 3)]
+for sz in (-1, 1): Fx.append(box((1.36, .04, .02), (0, -.03, sz * .16), 'lip', .008))
+for sx in (-1, 1): Fx.append(box((.04, .06, .3), (sx * .66, -.02, 0), 'lip', .01))
+made.append(finish(Fx, 'fixture'))
+
 for o in made:
     print('PROP', o.name, len(o.data.vertices), sum(len(p.vertices) - 2 for p in o.data.polygons))
 bpy.ops.object.select_all(action='DESELECT')

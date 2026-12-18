@@ -3,9 +3,9 @@ import { MAP, W, H, CELL, WALL_H, BASE_LOOP, ROOMS, FLOOR, FLOOR_I, FLOORS, ENDI
 import * as S from './audio.js';
 import { PIXEL } from './style.js';
 import { M, Glow, tex } from './models.js';
-import { Mat, human, monster, animateWalk, locker, bed, desk, leverBox, rubble, sensorDevice, prop } from './chars.js';
+import { Mat, human, monster, animateWalk, eatPose, locker, bed, desk, leverBox, rubble, sensorDevice, prop } from './chars.js';
 import { PBR } from './pbr.js';
-import { buildArch, fixtureHousing } from './arch.js';
+import { buildArch, fixtureHousing, buildWalls } from './arch.js';
 const HD = !PIXEL;
 
 const $ = id => document.getElementById(id);
@@ -23,6 +23,7 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = MOBILE ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
 const scene = new THREE.Scene();
 const FOG = { base: 0x040506, fire: 0x160904 };
+const TX = new Proxy({}, { get: (_, k) => FLOOR.txt?.[k] });   // 층마다 다른 문구 (없으면 기본 문구)
 scene.fog = new THREE.FogExp2(FOG.base, .085); scene.background = new THREE.Color(FOG.base);
 const camera = new THREE.PerspectiveCamera(72, 1, .05, 90);
 scene.add(camera);
@@ -113,12 +114,9 @@ function buildWorld() {
     let near = false; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const t = tile(x + dx, y + dy); if (t !== '#') near = true; }
     if (near) cells.push([x, y]);
   }
-  const walls = new THREE.InstancedMesh(new THREE.BoxGeometry(CELL, WALL_H, CELL), wallMat, cells.length);
-  const m4 = new THREE.Matrix4();
-  cells.forEach(([x, y], i) => walls.setMatrixAt(i, m4.makeTranslation(center(x), WALL_H / 2, center(y))));
-  walls.castShadow = walls.receiveShadow = true; add(walls); world.walls = walls;
+  const walls = buildWalls(cells, wallMat); add(walls); world.walls = walls;
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(W * CELL, H * CELL), floorMat); floor.rotation.x = -Math.PI / 2; floor.position.set(W * CELL / 2, 0, H * CELL / 2); floor.receiveShadow = true; add(floor);
-  const ceil = new THREE.Mesh(new THREE.PlaneGeometry(W * CELL, H * CELL), ceilMat); ceil.rotation.x = Math.PI / 2; ceil.position.set(W * CELL / 2, WALL_H, H * CELL / 2); add(ceil);
+  const ceil = new THREE.Mesh(new THREE.PlaneGeometry(W * CELL, H * CELL), ceilMat); ceil.rotation.x = Math.PI / 2; ceil.position.set(W * CELL / 2, WALL_H, H * CELL / 2); if (!FLOOR.outdoor) add(ceil);
 
   const deskRoom = ROOMS.find(r => /간호사실|로비|원무과/.test(r.n))?.r;
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
@@ -136,7 +134,7 @@ function buildWorld() {
       g.position.set(cx - f[0] * .85, 0, cz - f[1] * .85); g.rotation.y = yawOf(f); add(g);
       world.levers[t] = { x, y, f, g, wx: cx, wz: cz };
     } else if (t === 'V') {
-      const f = facingOf(x, y), g = leverBox('승강기 제어반', tex.sign('승강기 제어반', '#c8c8c0', '#111'));
+      const f = facingOf(x, y), g = leverBox(TX.panelSign ?? '승강기 제어반', tex.sign(TX.panelSign ?? '승강기 제어반', '#c8c8c0', '#111'));
       g.position.set(cx - f[0] * .85, 0, cz - f[1] * .85); g.rotation.y = yawOf(f); g.userData.pivot.visible = false; add(g);
       world.panel = { x, y, f, g, wx: cx, wz: cz };
     } else if (t === 'Q') {
@@ -156,14 +154,18 @@ function buildWorld() {
       world.notes.push({ i: world.notes.length, x, y, wx: p.position.x, wz: p.position.z, mesh: p });
     } else if (t === 'E') {
       const f = facingOf(x, y), ry = yawOf(f), base = [cx - f[0] * (CELL / 2 - .1), cz - f[1] * (CELL / 2 - .1)];
-      const door = new THREE.Mesh(new THREE.BoxGeometry(1.7, 2.3, .15), M(FLOOR.doorColor ?? 0x3f5a48, { m: .5, r: .5 })); door.position.set(base[0], 1.15, base[1]); door.rotation.y = ry; add(door);
+      const doorM = M(FLOOR.doorColor ?? 0x3f5a48, { m: .5, r: .5 });
+      let door = prop('exit_door', n => ({ door: doorM, frame: Mat({ color: 0x2a2e2c, m: .4, r: .5 }), steel: Mat({ color: 0xb0b4b4, m: .85, r: .3, env: .5 }), glass: Mat({ color: 0x1a2622, r: .1, env: .8, e: 0x020604 }) })[n]);
+      if (door) { door.position.set(base[0] + f[0] * .02, 0, base[1] + f[1] * .02); }
+      else { door = new THREE.Mesh(new THREE.BoxGeometry(1.7, 2.3, .15), doorM); door.position.set(base[0], 1.15, base[1]); }
+      door.rotation.y = ry; add(door);
       const label = FLOOR.exitSign;
       const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.1, .34), new THREE.MeshBasicMaterial({ map: tex.sign(label), fog: false })); sign.position.set(base[0] + f[0] * .12, 2.65, base[1] + f[1] * .12); sign.rotation.y = ry; add(sign);
       const glow = new THREE.PointLight(0x30ff70, 1.6, 6, 2); glow.position.set(base[0] + f[0] * .5, 2.5, base[1] + f[1] * .5); add(glow);
       const outside = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 2.3), Glow(FLOOR.outsideColor ?? 0xf4f8ff)); outside.position.set(base[0] - f[0] * .8, 1.15, base[1] - f[1] * .8); outside.rotation.y = ry; outside.visible = false; add(outside);
       const out = new THREE.PointLight(0xf0f4ff, 0, 16, 1.6); out.position.set(base[0] + f[0] * .6, 1.6, base[1] + f[1] * .6); add(out);
       world.exit = { door, outside, out, x, y, f, base };
-      if (FLOOR.kind === 'valves') for (let i = 0; i < 7; i++) {   // 계단실 앞 증기
+      if (FLOOR.kind === 'valves' && FLOOR.steam !== false) for (let i = 0; i < 7; i++) {   // 계단실 앞 증기
         const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: steamTex, transparent: true, opacity: .5, depthWrite: false }));
         sp.scale.set(2.4, 2.4, 1); add(sp); world.steam.push({ sp, ph: Math.random() * 6, bx: base[0] + f[0] * (.6 + Math.random() * 1.4), bz: base[1] + f[1] * (.6 + Math.random() * 1.4) + (Math.random() - .5) * 1.2 });
       }
@@ -197,6 +199,7 @@ function buildWorld() {
   if (FLOOR.kind === 'fuses') for (let y = 8; y <= 14; y += 3) for (const x of [1.5, 37.5]) spots.push([(x + .5) * CELL, (y + .5) * CELL]);
   const tubeOn = M(0xffffff, { e: 0xe8f4ff, ei: 1.2 }), tubeOff = M(0x666666);
   buildArch(level, n => tex.sign(n, '#e6e2d6', '#1a1f1c'));
+  if (FLOOR.outdoor) spots.length = 0;
   for (const [x, z] of spots) {
     if (solid(cellOf(x), cellOf(z), {})) continue;
     const broken = Math.random() < (FLOOR.dark ? .5 : .3), dead = Math.random() < (FLOOR.dark ? .5 : .12);
@@ -205,6 +208,7 @@ function buildWorld() {
     world.fixtures.push({ x, z, broken, dead, mesh, ph: Math.random() * 10, lvl: 1 });
   }
   $('mapTitle').textContent = `백야병원 ${FLOOR.name} — 비상 대피 도면`;
+  applyFloorLook();
 }
 buildWorld();
 // 손전등
@@ -230,6 +234,9 @@ const jump = monster(); jump.position.set(0, -2.32, -1.12); jump.visible = false
   jump.updateMatrixWorld(true); const hp = jump.worldToLocal(jump.userData.head.getWorldPosition(new THREE.Vector3()));
   const want = new THREE.Vector3(0, 0, -.52).sub(jump.position); jump.position.add(want.sub(hp));
   const jl = new THREE.PointLight(0xff7050, 2.2, 2.5, 1.5); jl.position.set(hp.x + .1, hp.y + .05, hp.z + .4); jump.add(jl); }
+const eatMesh = monster(); eatMesh.visible = false; scene.add(eatMesh);
+const eatLight = new THREE.PointLight(0xb02010, 0, 2.5, 1.6); scene.add(eatLight);
+let eat = null, eatSeen = 0; // 잡아먹히는 연출 상태
 const noiseTex = tex.noise(), noiseMat = new THREE.MeshBasicMaterial({ map: noiseTex });
 let mimMesh = null, mimFor = null;
 const mimState = { x: 0, z: 0, ry: 0 };
@@ -257,14 +264,15 @@ function onMsg(m) {
     case 'chapterEnd': chapterCard('', m.msg, 4200, true); break;
     case 'hurt': onHurt(m); break;
     case 'hurtFx': if (m.id !== me.id) { S.slam(m.x, m.z); S.scream(); toast(`${nameOf(m.id)} 부상`, '한 번 더 잡히면 위험하다'); } break;
-    case 'fuse': { const f = world.fuses[m.i]; if (f) f.g.visible = false; S.sensorPlace(); toast(`퓨즈 확보 — ${m.by === me.id ? '나' : nameOf(m.by)}`, `들고 있는 퓨즈 ${m.got}개 · 승강기 제어반(서남쪽)에 끼워라`); break; }
-    case 'panel': if (world.panel) { S.clank(world.panel.wx, world.panel.wz, true); toast(`퓨즈 장착 ${m.n}/${m.total}`, m.n >= m.total ? '승강기를 불렀다!' : '아직 부족하다'); } break;
+    case 'fuse': { const f = world.fuses[m.i]; if (f) f.g.visible = false; S.sensorPlace(); toast(`${TX.item ?? '퓨즈'} 확보 — ${m.by === me.id ? '나' : nameOf(m.by)}`, `들고 있는 ${TX.item ?? '퓨즈'} ${m.got}개 · ${TX.panel ?? '승강기 제어반(서남쪽)'}에 끼워라`); break; }
+    case 'panel': if (world.panel) { S.clank(world.panel.wx, world.panel.wz, true); toast(`${TX.item ?? '퓨즈'} 장착 ${m.n}/${m.total}`, m.n >= m.total ? (TX.done ?? '승강기를 불렀다!') : '아직 부족하다'); } break;
     case 's': onSnap(m); break;
-    case 'valveTurn': { const v = world.valves[m.i]; if (v) { S.valveSqueal(v.wx, v.wz, FLOOR.valveHold); if (m.by !== me.id) showSub(`[끼이이익—] ${nameOf(m.by)}이(가) 밸브를 돌리고 있다`, 3); } break; }
-    case 'valve': { const v = world.valves[m.i]; if (v) { setValveVisual(v, true); S.steamHiss(v.wx, v.wz); } toast(`증기 밸브 ${m.n}/${m.total} 잠김 — ${m.by === me.id ? '나' : nameOf(m.by)}`, m.n >= m.total ? '압력이 빠진다!' : '소리가 컸다. 그것이 온다'); break; }
+    case 'valveTurn': { const v = world.valves[m.i]; if (v) { S.valveSqueal(v.wx, v.wz, FLOOR.valveHold); if (m.by !== me.id) showSub(`${TX.turnSub ?? '[끼이이익—]'} ${nameOf(m.by)}이(가) ${TX.valve ?? '밸브'}를 ${TX.valve ? '만지' : '돌리'}고 있다`, 3); } break; }
+    case 'valve': { const v = world.valves[m.i]; if (v) { setValveVisual(v, true); S.steamHiss(v.wx, v.wz); } toast(`${TX.valve ?? '증기 밸브'} ${m.n}/${m.total} ${TX.valve ? '완료' : '잠김'} — ${m.by === me.id ? '나' : nameOf(m.by)}`, m.n >= m.total ? (TX.allDone ?? '압력이 빠진다!') : '소리가 컸다. 그것이 온다'); break; }
     case 'bottle': onBottle(m); break;
     case 'tp': me.x = m.x; me.z = m.z; me.yaw = m.ry + Math.PI; me.hidden = null; setLockerView(false); break;
     case 'kill': onKill(m); break;
+    case 'eat': onEat(m); break;
     case 'event': onEvent(m.e); break;
     case 'chase': if (m.id === me.id && me.alive) { S.stinger(); pulseHurt(); } break;
     case 'lever': onLever(m); break;
@@ -302,6 +310,7 @@ function onLoop(m) {
   const sp = m.spawns?.[me.id];
   if (sp) { me.x = sp[0]; me.z = sp[1]; me.yaw = sp[2] + Math.PI; me.pitch = 0; }
   Object.assign(me, { alive: true, deadView: false, escaped: false, hidden: null, stamina: 1, batt: 1, flash: true, cam: false, crouch: false, hp: 2, adren: 0, bottles: 2, turning: null });
+  if (eat) { eat = null; eatMesh.visible = false; eatLight.intensity = 0; $('hud').classList.remove('eating'); }
   closeNote(); scare.t = 25 + Math.random() * 15;
   setLockerView(false); $('deadBanner').classList.add('hidden'); jump.visible = false;
   resetWorld();
@@ -309,6 +318,7 @@ function onLoop(m) {
   if ((newFloor || m.loop === 1) && !m.late) {
     chapterCard(FLOOR.intro[0], FLOOR.intro[1], 6000, true);
     setTimeout(() => toast(FLOOR.name, FLOOR_I === 0 ? '눈을 떴다. 계단실이다.' : '바닥에 떨어진 쪽지를 찾아 읽어 봐라 (E)'), 6200);
+    if (FLOOR.hint) setTimeout(() => showSub('※ ' + FLOOR.hint, 7), 7200);
   } else if (m.loop > 1 && !m.late) {
     S.glitch(); $('resetBig').textContent = `◀◀ LOOP ${m.loop}`;
     $('resetSmall').textContent = FLOOR_I > 0 ? ['', '', '지난 루프의 잔상이 남아 있다', '괴물이 너희가 숨던 곳을 기억한다'][Math.min(3, m.loop)] || '그것은 계속 배우고 있다' : ['', '', '지난 루프의 잔상이 남아 있다', '괴물이 너희가 숨던 곳을 기억한다', '팀원이 정말 팀원인지 확인해라'][Math.min(4, m.loop)] || '그것은 계속 배우고 있다';
@@ -357,22 +367,83 @@ function onSnap(m) {
 
 function onKill(m) {
   if (m.id !== me.id) {
-    toast(`${nameOf(m.id)} — 연락 두절`, { fire: '불길 속으로 사라졌다', collapse: '무너진 천장 아래', locker: '사물함에서 끌려 나왔다', bed: '침대 밑에서 끌려 나왔다', mimic: '팀원인 줄 알았던 것에게' }[m.by] ?? '');
+    toast(`${nameOf(m.id)} — 연락 두절`, { fire: '불길 속으로 사라졌다', collapse: '무너진 천장 아래', locker: '사물함에서 끌려 나왔다', bed: '침대 밑에서 끌려 나왔다', mimic: '팀원인 줄 알았던 것에게', monster: '그것에게 먹혔다' }[m.by] ?? '');
     if (me.alive && m.x != null) S.boom(m.x, m.z);
     return;
   }
   if (!me.alive) return;
   me.alive = false; me.hidden = null; setLockerView(false); me.cam = false;
+  const dead = ms => setTimeout(() => {
+    me.deadView = true; $('deadBanner').classList.remove('hidden'); toast('사망', '이번 루프에서 당신은 잔류자다');
+    me.y = 1.7;
+  }, ms);
   if (m.by === 'fire') { flashScreen('#ff7a20', .9); S.scream(); }
   else if (m.by === 'collapse') { flashScreen('#ffffff', 1); S.boom(); game.shake = 1.2; }
+  else if (m.by === 'monster') { // 곧 'eat' 이 온다 — 안 오면 예전 점프스케어
+    const k0 = performance.now();
+    setTimeout(() => { if (eatSeen >= k0) return; jump.visible = true; S.scream(); game.shake = 1.4; flashScreen('#600000', .6); setTimeout(() => { jump.visible = false; }, 1300); dead(1400); }, 250);
+    return;
+  }
   else if (m.by !== 'unknown') {
     jump.visible = true; S.scream(); game.shake = 1.4; flashScreen('#600000', .6);
     setTimeout(() => { jump.visible = false; }, 1300);
   }
-  setTimeout(() => {
-    me.deadView = true; $('deadBanner').classList.remove('hidden'); toast('사망', '이번 루프에서 당신은 잔류자다');
-    me.y = 1.7;
-  }, 1400);
+  dead(1400);
+}
+
+// ---------------- 잡아먹히는 연출 ----------------
+const EAT_T = 3.3;
+function onEat(m) {
+  if (m.id !== me.id) { mon.eatUntil = performance.now() + 3800; mon.eatRy = m.ry; return; }
+  eatSeen = performance.now();
+  const fwd = [Math.sin(m.ry), Math.cos(m.ry)]; // 괴물 → 나 방향
+  const look = new THREE.Vector3(); camera.getWorldDirection(look);
+  eat = { t0: performance.now(), x: m.x, z: m.z, ry: m.ry, fwd, look, bites: 0, cam: camera.position.clone() };
+  eatMesh.visible = true; eatMesh.rotation.y = m.ry; monMesh.visible = false;
+  S.scream(); S.growl(EAT_T); game.shake = .6; flashScreen('#600000', .5);
+  $('hud').classList.add('eating');
+}
+const ease = x => x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x);
+const _hp = new THREE.Vector3(), _tp = new THREE.Vector3(), _lp = new THREE.Vector3();
+function updateEat(now) {
+  if (!eat) return false;
+  const tau = eat.freeze ?? (now - eat.t0) / 1000, [fx, fz] = eat.fwd;
+  // 덮칠 때: 1m 뒤에서 튀어나와 몸 위로
+  const lunge = ease(tau / .45);
+  eatMesh.position.set(eat.x - fx * (1.05 - lunge * .45), 0, eat.z - fz * (1.05 - lunge * .45));
+  // 쓰러지는 나: 뒤로 넘어져 바닥에 눕는다
+  const fall = ease((tau - .12) / .5);
+  const cx = eat.x + fx * .35 * fall, cz = eat.z + fz * .35 * fall, cy = 1.62 - fall * 1.3;
+  // 물어뜯기 리듬
+  const bt = [1.0, 1.45, 1.85, 2.2, 2.55, 2.85];
+  while (eat.bites < bt.length && tau > bt[eat.bites]) {
+    eat.bites++; S.crunch(.7 + eat.bites * .08); game.shake = Math.max(game.shake, .35); flashScreen('#8a0000', .25 + eat.bites * .07);
+    if (eat.bites === 1) S.scream();
+  }
+  let bite = 0; for (const b of bt) { const d = tau - b; if (d > -.18 && d < .25) bite = Math.max(bite, d < 0 ? 1 + d / .18 : 1 - d / .25); }
+  eatPose(eatMesh, tau, ease((tau - .3) / .5), bite);
+  // 머리가 내 얼굴 위로 오도록 몸 전체를 끌어온다
+  eatMesh.updateMatrixWorld(true); eatMesh.userData.head.getWorldPosition(_hp);
+  const near = .62 - ease((tau - .6) / 1.6) * .2 - bite * .07;
+  _tp.set(cx - fx * near, cy + .3 - bite * .05, cz - fz * near);
+  const w = ease((tau - .35) / .5);
+  eatMesh.position.x += (_tp.x - _hp.x) * w; eatMesh.position.y += (_tp.y - _hp.y) * w; eatMesh.position.z += (_tp.z - _hp.z) * w;
+  eatMesh.updateMatrixWorld(true); eatMesh.userData.head.getWorldPosition(_hp);
+  eatLight.intensity = .25 + bite * .7; eatLight.position.set(_hp.x + fx * .5, _hp.y - .1, _hp.z + fz * .5);
+  // 카메라: 처음 보던 방향 → 괴물 얼굴
+  camera.position.set(cx, cy, cz);
+  _lp.copy(eat.cam).addScaledVector(eat.look, 2).lerp(_hp, ease(tau / .3));
+  camera.up.set(0, 1, 0); camera.lookAt(_lp); camera.rotateZ(fall * .5 + Math.sin(tau * 9) * .02 * fall);
+  if (game.shake > 0) { const s = game.shake * .05; camera.position.x += (Math.random() - .5) * s; camera.position.y += (Math.random() - .5) * s; }
+  // 끝: 암전 → 잔류자 시점
+  if (tau > EAT_T - .4 && !eat.dark) { eat.dark = true; const f = $('flash'); f.style.transition = 'opacity .35s'; f.style.background = '#000'; f.style.opacity = 1; }
+  if (tau > EAT_T) {
+    eat = null; eatMesh.visible = false; eatLight.intensity = 0; $('hud').classList.remove('eating');
+    me.deadView = true; me.y = 1.7; $('deadBanner').classList.remove('hidden'); toast('사망', '그것이 당신을 먹어 치웠다 — 이번 루프에서 당신은 잔류자다');
+    flashScreen('#000', 1);
+    return false;
+  }
+  return true;
 }
 
 function onEvent(e) {
@@ -383,11 +454,12 @@ function onEvent(e) {
     case 'broadcast': S.chime(); setTimeout(() => showSub(FLOOR.broadcastText, 7), 1200); break;
     case 'blackout': S.boom(); toast('정전', '전원이 나갔다 — 손전등에 의지해라'); break;
     case 'blackoutEnd': toast('', '비상 전원이 들어왔다'); break;
-    case 'elevCall': S.chime(); toast('승강기가 올라오는 중', `${FLOOR.elevWait}초 뒤 서쪽 승강기 홀 — 그때까지 버텨라`); break;
-    case 'shutter': S.alarm(5); game.shake = .6; toast('정문 셔터가 올라가기 시작했다', `${FLOOR.shutterWait}초 — 그것이 소리를 들었다`); showSub('[철컹— 끼이이익—] 로비 전체에 셔터 소리가 울린다.', 5); break;
+    case 'elevCall': S.chime(); toast(...(TX.call ? [TX.call[0], FLOOR.elevWait + TX.call[1]] : ['승강기가 올라오는 중', `${FLOOR.elevWait}초 뒤 서쪽 승강기 홀 — 그때까지 버텨라`])); break;
+    case 'shutter': S.alarm(5); game.shake = .6; toast(...(TX.shutter ? [TX.shutter[0], FLOOR.shutterWait + TX.shutter[1]] : ['정문 셔터가 올라가기 시작했다', `${FLOOR.shutterWait}초 — 그것이 소리를 들었다`])); showSub(TX.shutterSub ?? '[철컹— 끼이이익—] 로비 전체에 셔터 소리가 울린다.', 5); break;
+    case 'lured': if (me.alive) showSub('[쨍그랑—] 그것이 홱 고개를 돌려 소리 쪽으로 간다!', 3); break;
     case 'roar': if (me.alive) S.stinger(); break;
     case 'hunt': if (me.alive) { S.whisper(); S.breath(me.x + Math.sin(me.yaw) * 3, me.z + Math.cos(me.yaw) * 3); pulseHurt(); showSub('…그것이 네 냄새를 맡았다. 이쪽으로 온다.', 4); } break;
-    case 'steamOff': S.chime(); toast('증기 밸브 전부 잠김', `${FLOOR.valveWait}초 뒤 동쪽 계단실 방화문이 열린다 — 버텨라`); break;
+    case 'steamOff': S.chime(); toast(...(TX.done ? [TX.done[0], FLOOR.valveWait + TX.done[1]] : ['증기 밸브 전부 잠김', `${FLOOR.valveWait}초 뒤 동쪽 계단실 방화문이 열린다 — 버텨라`])); break;
     case 'quake': S.boom(); game.shake = 1.6; showSub('[우르르르—] 건물 전체가 흔들린다. 위층에서 무언가 무너졌다.', 5); for (const f of world.fixtures) if (Math.random() < .3) { f.dead = true; f.mesh.material.emissiveIntensity = 0; } break;
     case 'fire': S.alarm(6); toast('화재 경보', '3층 남측 복도'); break;
     case 'collapse': { const [x, z] = pos(22.5, 6.5); S.boom(x, z); shakeNear(x, z, 25, 1.4); toast('천장 붕괴', '북측 복도가 막혔다'); break; }
@@ -450,6 +522,14 @@ function resetWorld() {
   S.setLevel('rain', 0);
   for (const s of sootable) s.color.set(0xffffff);
   if (FLOOR.dark) scene.fog.density = .105;
+  applyFloorLook();
+}
+// 층별 분위기: 안개 층, 옥상(하늘)
+function applyFloorLook() {
+  const c = FLOOR.outdoor ? 0x0d1622 : FLOOR.fog ? 0x24282a : FOG.base;
+  scene.fog.color.set(c); scene.background.set(c);
+  if (FLOOR.fog) scene.fog.density = .1;
+  if (FLOOR.outdoor) scene.fog.density = .04;
 }
 function applyFire(on) {
   for (const f of world.fires) { if (f.sp) f.sp.visible = on; if (f.scorch) f.scorch.material.opacity = on ? .85 : 0; }
@@ -584,10 +664,10 @@ function nearestInteract() {
   }
   const near = (o, r = 1.6) => Math.hypot(o.wx - me.x, o.wz - me.z) < r;
   for (const n of world.notes) if (near(n, 1.5)) { const d = Math.hypot(n.wx - me.x, n.wz - me.z); if (d < bd) { bd = d; best = { kind: 'note', o: n, label: `쪽지 읽기 — ${FLOOR.notes[n.i]?.t ?? ''}` }; } }
-  for (const f of world.fuses) if (f.g.visible && near(f, 1.7)) { const d = Math.hypot(f.wx - me.x, f.wz - me.z); if (d < bd) { bd = d; best = { kind: 'fuse', o: f, label: '퓨즈 줍기' }; } }
-  if (world.panel) consider(world.panel, 'panel', game.st.exitAt ? null : (game.st.fuseIn ?? 0) >= world.fuses.length ? '승강기 호출' : `퓨즈 끼우기 (${game.st.fuseIn ?? 0}/${world.fuses.length})`);
-  for (const v of world.valves) consider(v, 'valve:' + v.i, game.st.valves?.[v.i] || me.turning ? null : `증기 밸브 잠그기 (${FLOOR.valveHold}초간 제자리)`);
-  for (const [k, l] of Object.entries(world.levers)) consider(l, 'lever:' + k, game.levers[k] != null ? null : FLOOR.kind === 'shutter' ? '정문 셔터 올리기' : `${k} 레버 당기기`);
+  for (const f of world.fuses) if (f.g.visible && near(f, 1.7)) { const d = Math.hypot(f.wx - me.x, f.wz - me.z); if (d < bd) { bd = d; best = { kind: 'fuse', o: f, label: TX.pick ?? '퓨즈 줍기' }; } }
+  if (world.panel) consider(world.panel, 'panel', game.st.exitAt ? null : (game.st.fuseIn ?? 0) >= world.fuses.length ? (TX.panelCall ?? '승강기 호출') : `${TX.panelAct ?? '퓨즈 끼우기'} (${game.st.fuseIn ?? 0}/${world.fuses.length})`);
+  for (const v of world.valves) consider(v, 'valve:' + v.i, game.st.valves?.[v.i] || me.turning ? null : `${TX.valve ?? '증기 밸브'} ${TX.valveAct ?? '잠그기'} (${FLOOR.valveHold}초간 제자리)`);
+  for (const [k, l] of Object.entries(world.levers)) consider(l, 'lever:' + k, game.levers[k] != null ? null : FLOOR.kind === 'shutter' ? (TX.leverAct ?? '정문 셔터 올리기') : `${k} 레버 당기기`);
   return best && best.label ? best : null;
 }
 function openNote(i) {
@@ -738,6 +818,7 @@ function runScare(kind) {
 
 // ---------------- 이동 ----------------
 function movePlayer(dt) {
+  if (eat) return;
   if (me.hidden) {
     const l = spotAt(me.hidden[0], me.hidden[1]); if (!l) return;
     me.yaw = Math.max(me.lockerYaw - .6, Math.min(me.lockerYaw + .6, me.yaw)); me.pitch = Math.max(-.3, Math.min(me.hideBed ? .1 : .3, me.pitch));
@@ -790,8 +871,8 @@ function drawMap() {
   for (const [a, , n] of FLOOR.corr) x.fillText(n, 10 * s, (a + 1) * s + 4);
   if (FLOOR.lobbyLabel) x.fillText('로 비', 20 * s, 7.4 * s);
   x.fillStyle = '#b02020'; x.font = 'bold 14px sans-serif';
-  for (const [k, l] of Object.entries(world.levers)) x.fillText(FLOOR.kind === 'shutter' ? '⚡셔터' : '⚡' + k, center(l.x) / CELL * s, center(l.y) / CELL * s + 5);
-  for (const v of world.valves) { x.fillStyle = game.st.valves?.[v.i] ? '#108040' : '#b02020'; x.fillText(game.st.valves?.[v.i] ? '✔밸브' : '⚙밸브', center(v.x) / CELL * s, center(v.y) / CELL * s + 5); }
+  for (const [k, l] of Object.entries(world.levers)) x.fillText(FLOOR.kind === 'shutter' ? (TX.mapLever ?? '⚡셔터') : '⚡' + k, center(l.x) / CELL * s, center(l.y) / CELL * s + 5);
+  for (const v of world.valves) { x.fillStyle = game.st.valves?.[v.i] ? '#108040' : '#b02020'; x.fillText((game.st.valves?.[v.i] ? '✔' : '⚙') + (TX.valve ? TX.valve.split(' ').pop() : '밸브'), center(v.x) / CELL * s, center(v.y) / CELL * s + 5); }
   x.fillStyle = '#b02020';
   if (world.panel) x.fillText('⚡제어반', center(world.panel.x) / CELL * s, center(world.panel.y) / CELL * s + 5);
   if (world.exit) { const e = world.exit; x.fillStyle = '#108040'; x.fillText(FLOOR.exitMap, center(e.x + e.f[0] * 2) / CELL * s, center(e.y + e.f[1] * 1.2) / CELL * s + 5); }
@@ -838,25 +919,27 @@ function objective(c) {
   if (me.escaped) return '탈출 — 팀원을 기다리는 중';
   const st = game.st, left = st.exitAt ? fmt((st.exitAt - (game.time + (performance.now() - game.recvAt) / 1000)) / net.K) : '';
   if (FLOOR.kind === 'fuses') {
-    if (st.exitOpen) return '승강기가 도착했다 — 서쪽 승강기 홀로';
-    if (st.exitAt) return `승강기가 올라오는 중 — ${left} 버텨라`;
+    const nK = world.fuses.length, it = TX.item ?? '퓨즈';
+    if (st.exitOpen) return TX.openObj ?? '승강기가 도착했다 — 서쪽 승강기 홀로';
+    if (st.exitAt) return `${TX.waitObj ?? '승강기가 올라오는 중'} — ${left} 버텨라`;
     const got = st.fuses?.filter(Boolean).length ?? 0;
-    return got > (st.fuseIn ?? 0) ? `퓨즈 ${got}/3 확보 — 서남쪽 승강기 제어반에 끼워라 (장착 ${st.fuseIn ?? 0}/3)` : `수술동 어딘가의 퓨즈를 찾아라 — 제어반 장착 ${st.fuseIn ?? 0}/3`;
+    return got > (st.fuseIn ?? 0) ? `${it} ${got}/${nK} 확보 — ${TX.panel ?? '서남쪽 승강기 제어반'}에 끼워라 (장착 ${st.fuseIn ?? 0}/${nK})` : `${TX.find ?? '수술동 어딘가의 퓨즈를 찾아라'} — 장착 ${st.fuseIn ?? 0}/${nK}`;
   }
   if (FLOOR.kind === 'valves') {
-    if (st.exitOpen) return '방화문이 열렸다 — 동쪽 계단실로 올라가라';
-    if (st.exitAt) return `증기가 빠지는 중 — ${left} 버텨라`;
+    const nV = world.valves.length;
+    if (st.exitOpen) return TX.openObj ?? '방화문이 열렸다 — 동쪽 계단실로 올라가라';
+    if (st.exitAt) return `${TX.waitObj ?? '증기가 빠지는 중'} — ${left} 버텨라`;
     const n = st.valves?.filter(Boolean).length ?? 0;
-    return `증기 밸브 3개를 잠가라 (${n}/3) — 보일러실 · 기계실 · 냉동 창고`;
+    return `${TX.valve ?? '증기 밸브'} ${nV}개를 ${TX.valveAct ?? '잠가'}라 (${n}/${nV}) — ${TX.rooms ?? '보일러실 · 기계실 · 냉동 창고'}`.replace('풀기라', '풀어라').replace('돌리기라', '돌려라');
   }
   if (FLOOR.kind === 'shutter') {
-    if (st.exitOpen) return '정문이 열렸다 — 남쪽 현관으로 나가라';
-    if (st.exitAt) return `셔터가 올라가는 중 — ${left} 버텨라`;
-    return '북쪽 경비실의 정문 셔터 스위치를 올려라';
+    if (st.exitOpen) return TX.openObj ?? '정문이 열렸다 — 남쪽 현관으로 나가라';
+    if (st.exitAt) return `${TX.waitObj ?? '셔터가 올라가는 중'} — ${left} 버텨라`;
+    return TX.obj ?? '북쪽 경비실의 정문 셔터 스위치를 올려라';
   }
-  if (st.exitOpen) return '비상구가 열렸다 — 동쪽 끝으로 탈출';
-  if (game.synced) return `레버 성공 — ${fmt(T.exitOpen)}에 동쪽 비상구가 열린다. 살아남아라`;
-  if (c < T.syncOpen) return `${fmt(T.syncOpen)}–${fmt(T.syncClose)} 사이, 발전실(A)과 배전실(B) 레버를 함께 당겨라`;
+  if (st.exitOpen) return TX.openObj ?? '비상구가 열렸다 — 동쪽 끝으로 탈출';
+  if (game.synced) return `레버 성공 — ${fmt(T.exitOpen)}에 ${TX.exitWhere ?? '동쪽 비상구'}가 열린다. 살아남아라`;
+  if (c < T.syncOpen) return `${fmt(T.syncOpen)}–${fmt(T.syncClose)} 사이, ${TX.levers ?? '발전실(A)과 배전실(B)'} 레버를 함께 당겨라`;
   if (c <= T.syncClose) return '지금! 두 레버를 당겨라';
   return '이번 루프는 놓쳤다 — 끝나기 전에 최대한 알아내라';
 }
@@ -881,14 +964,15 @@ function loop(now) {
   if (!me.hidden) { camera.rotation.set(0, 0, 0); camera.rotation.order = 'YXZ'; camera.rotation.y = me.yaw; camera.rotation.x = me.pitch; }
   else { camera.rotation.order = 'YXZ'; camera.rotation.set(me.pitch, me.yaw, 0); }
   if (game.shake > 0) { game.shake -= dt; const s = game.shake * .06; camera.position.x += (Math.random() - .5) * s; camera.position.y += (Math.random() - .5) * s; camera.rotation.z = (Math.random() - .5) * s * .5; }
+  if (eat) updateEat(now);
 
   // 손전등 / 캠코더
   const camOn = me.cam && me.batt > 0 && (me.alive || me.escaped);
   if (camOn) me.batt = Math.max(0, me.batt - dt / 60);
   const md0 = Math.hypot(mon.x - me.x, mon.z - me.z), monNear = me.alive && mon.s && mon.s !== 'sleep' && md0 < 14 ? 1 - md0 / 14 : 0;
-  flash.intensity = (me.alive && me.flash && !me.hidden && !me.escaped) ? 34 * (Math.random() < .004 + monNear * monNear * .35 ? .12 + Math.random() * .3 : 1) : 0;
-  nvLight.intensity = camOn ? 3 : (!me.alive ? 1.2 : 0);
-  hemi.intensity = camOn ? 1.6 : !me.alive ? .8 : FLOOR.dark ? .28 : .45;
+  flash.intensity = eat ? 12 * (Math.random() < .08 ? .2 : 1) : (me.alive && me.flash && !me.hidden && !me.escaped) ? 34 * (Math.random() < .004 + monNear * monNear * .35 ? .12 + Math.random() * .3 : 1) : 0;
+  nvLight.intensity = camOn ? 3 : (!me.alive && !eat ? 1.2 : 0);
+  hemi.intensity = camOn ? 1.6 : !me.alive && !eat ? .8 : FLOOR.dark ? .28 : .45;
   $('cam').classList.toggle('on', camOn);
   renderer.domElement.style.filter = camOn ? 'grayscale(1) sepia(1) hue-rotate(55deg) saturate(2.2) brightness(1.25) contrast(1.15)' : (!me.alive && me.deadView ? 'grayscale(.7) contrast(1.1)' : '');
   if (camOn) { $('camBatt').textContent = `▮▮▮▮`.slice(0, Math.ceil(me.batt * 4)).padEnd(4, '▯') + ` ${Math.round(me.batt * 100)}%`; $('camStamp').textContent = `LOOP ${game.loop} · ${fmt(clock)}`; }
@@ -928,6 +1012,7 @@ function loop(now) {
   const mSpeed = Math.hypot(mon.x - prevX, mon.z - prevZ) / dt;
   animateWalk(monMesh, mon.mv ? mSpeed : 0, dt, true);
   if (mon.s === 'sleep') { monMesh.userData.neck.rotation.x = .3; }
+  if (now < (mon.eatUntil ?? 0)) { const et = 3.8 - (mon.eatUntil - now) / 1000; eatPose(monMesh, et, ease(et / .5), Math.max(0, Math.sin(et * 7)) ** 3); if (me.alive && frame % 25 === 0 && md0 < 18) S.crunch(Math.max(.15, 1 - md0 / 18)); }
   const md = Math.hypot(mon.x - me.x, mon.z - me.z);
   if (me.alive && mon.mv) { mon.stepD += mSpeed * dt; if (mon.stepD > 1.25) { mon.stepD = 0; S.monsterStep(mon.x, mon.z, mon.s === 'chase' ? 1.4 : 1); } }
   if (me.alive && mon.s !== 'sleep' && md < 15) { mon.hb -= dt; if (mon.hb <= 0) { const v = 1 - md / 15; S.heartbeat(.4 + v); mon.hb = 1.1 - v * .7; } }
@@ -940,7 +1025,7 @@ function loop(now) {
     if (!me.alive || me.hidden || Math.hypot(me.x - tr.x, me.z - tr.z) > .6) cancelValve('밸브에서 손을 뗐다 — 처음부터 다시');
     else {
       const k2 = (now - tr.t0) / (FLOOR.valveHold * 1000), v = world.valves[tr.i];
-      $('actBox').classList.remove('hidden'); $('actBar').style.width = Math.min(100, k2 * 100) + '%'; $('actT').textContent = '밸브 잠그는 중… 움직이지 마라';
+      $('actBox').classList.remove('hidden'); $('actBar').style.width = Math.min(100, k2 * 100) + '%'; $('actT').textContent = TX.turning ?? '밸브 잠그는 중… 움직이지 마라';
       if (v) v.g.userData.wheel.rotation.z += dt * 2.5;
       if (k2 >= 1) { send({ t: 'valve', i: tr.i, done: 1 }); me.turning = null; $('actBox').classList.add('hidden'); }
     }
@@ -1057,6 +1142,6 @@ function showWon(m) {
 }
 
 // 테스트 훅
-window.__g = { interact, placeSensor, toggleRun, throwBottle, scareNow: k => runScare(k), shadowFig, shadowHold: ms => { shadowT = performance.now() + ms; shadowV = [0, 0]; }, drawMap, MOBILE, jump, me, game, send, keys, camera, mon, world, toast, onMsg, get locked() { return locked; } };
+window.__g = { eatFreeze: v => { if (eat) eat.freeze = v; }, interact, placeSensor, toggleRun, throwBottle, scareNow: k => runScare(k), shadowFig, shadowHold: ms => { shadowT = performance.now() + ms; shadowV = [0, 0]; }, drawMap, MOBILE, jump, me, game, send, keys, camera, mon, world, toast, onMsg, get locked() { return locked; } };
 
 if (MOBILE) import('./touch.js');

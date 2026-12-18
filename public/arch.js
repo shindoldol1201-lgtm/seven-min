@@ -2,11 +2,74 @@
 import * as THREE from '/lib/three.module.js';
 import { RoundedBoxGeometry } from '/jsm/geometries/RoundedBoxGeometry.js';
 import { W, H, CELL, WALL_H, ROOMS, FLOOR, tile, center } from '/shared/map.js';
-import { Mat } from './chars.js';
+import { Mat, prop } from './chars.js';
 import { PBR } from './pbr.js';
 
 const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const open = (x, y) => x >= 0 && y >= 0 && x < W && y < H && tile(x, y) !== '#';
+
+// ---------------- 벽: 튀어나온 모서리를 둥글게 ----------------
+export const CORNER_R = .2;
+const isWall = (x, y) => tile(x, y) === '#';
+const CORNERS = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+// 이 벽 칸의 세로 모서리 중 둥글게 깎을 것 (양옆과 대각선이 모두 트인 볼록 모서리)
+export function roundedCorners(x, y) {
+  let m = 0;
+  CORNERS.forEach(([sx, sz], i) => { if (!isWall(x + sx, y) && !isWall(x, y + sz) && !isWall(x + sx, y + sz)) m |= 1 << i; });
+  return m;
+}
+// 벽 블록 한 칸: 트인 면만, 둥근 모서리는 부드러운 법선. UV 는 상자와 같은 비율 (세로 0..1).
+const blockCache = new Map();
+function wallBlock(cm, sm) {
+  const key = cm + ':' + sm; if (blockCache.has(key)) return blockCache.get(key);
+  const h = CELL / 2, r = CORNER_R, pos = [], nor = [], uv = [], idx = [];
+  const NRM = [[0, -1], [1, 0], [0, 1], [-1, 0]];   // 면 i: 모서리 i → i+1
+  const strip = (pts) => {   // pts: [x, z, nx, nz, u]
+    for (let k = 0; k < pts.length - 1; k++) {
+      const a = pts[k], b = pts[k + 1], base = pos.length / 3;
+      for (const p of [a, b]) for (const y of [0, WALL_H]) { pos.push(p[0], y, p[1]); nor.push(p[2], 0, p[3]); uv.push(p[4], y / WALL_H); }
+      // a0 a1 b0 b1
+      const dx = b[0] - a[0], dz = b[1] - a[1], out = (-dz) * (a[2] + b[2]) + dx * (a[3] + b[3]);
+      if (out > 0) idx.push(base, base + 2, base + 3, base, base + 3, base + 1); else idx.push(base, base + 3, base + 2, base, base + 1, base + 3);
+    }
+  };
+  for (let i = 0; i < 4; i++) {
+    if (!(sm & (1 << i))) continue;
+    const c0 = CORNERS[i], c1 = CORNERS[(i + 1) % 4], [nx, nz] = NRM[i];
+    const r0 = cm & (1 << i) ? r : 0, r1 = cm & (1 << ((i + 1) % 4)) ? r : 0;
+    const ax = c0[0] * h, az = c0[1] * h, bx = c1[0] * h, bz = c1[1] * h, L = CELL;
+    const dx = (bx - ax) / L, dz = (bz - az) / L;
+    strip([[ax + dx * r0, az + dz * r0, nx, nz, r0 / CELL], [bx - dx * r1, bz - dz * r1, nx, nz, 1 - r1 / CELL]]);
+    // 끝 모서리가 둥글면 다음 면까지 호
+    if (r1) {
+      const [mx, mz] = NRM[(i + 1) % 4], cx = c1[0] * (h - r), cz = c1[1] * (h - r);
+      const a0 = Math.atan2(nz, nx); let a1 = Math.atan2(mz, mx); let d = a1 - a0; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
+      const pts = []; const N = 7;
+      for (let k = 0; k <= N; k++) { const t = a0 + d * k / N, ex = Math.cos(t), ez = Math.sin(t); pts.push([cx + ex * r, cz + ez * r, ex, ez, 1 - r / CELL + (k / N) * r * 1.57 / CELL]); }
+      strip(pts);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setIndex(idx);
+  g.computeBoundingSphere(); blockCache.set(key, g); return g;
+}
+// 벽 전체: 모양이 같은 칸끼리 인스턴스로
+export function buildWalls(cells, mat) {
+  const group = new THREE.Group(), byKey = new Map();
+  for (const [x, y] of cells) {
+    let sm = 0; [[0, -1], [1, 0], [0, 1], [-1, 0]].forEach(([dx, dy], i) => { if (!isWall(x + dx, y + dy)) sm |= 1 << i; });
+    if (!sm) continue;
+    const cm = roundedCorners(x, y), k = cm + ':' + sm;
+    if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push([x, y]);
+  }
+  const m4 = new THREE.Matrix4();
+  for (const [k, list] of byKey) {
+    const [cm, sm] = k.split(':').map(Number), im = new THREE.InstancedMesh(wallBlock(cm, sm), mat, list.length);
+    list.forEach(([x, y], i) => im.setMatrixAt(i, m4.makeTranslation(center(x), 0, center(y))));
+    im.castShadow = im.receiveShadow = true; im.computeBoundingSphere(); group.add(im);
+  }
+  return group;
+}
 
 function instanced(geo, mat, list, shadow = false) {
   const m = new THREE.InstancedMesh(geo, mat, list.length), o = new THREE.Object3D();
@@ -17,15 +80,19 @@ function instanced(geo, mat, list, shadow = false) {
 export function buildArch(scene, signTex) {
   const CORR = FLOOR.corr.flatMap(([a, b]) => [a, b]);
   const DOOR_ROWS = FLOOR.doorRows ?? FLOOR.corr.flatMap(([a, b]) => [a - 1, b + 1]);
-  const skirt = [], rails = [], brackets = [], lintels = [];
+  const skirt = [], rails = [], brackets = [], lintels = [], skirtArc = [];
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     if (tile(x, y) !== '#') continue;
     for (const [dx, dy] of DIRS) {
       if (!open(x + dx, y + dy)) continue;
-      const fx = center(x) + dx * CELL / 2, fz = center(y) + dy * CELL / 2, ry = dx ? Math.PI / 2 : 0;
-      skirt.push([fx + dx * .015, .07, fz + dy * .015, ry]);
+      let fx = center(x) + dx * CELL / 2, fz = center(y) + dy * CELL / 2; const ry = dx ? Math.PI / 2 : 0;
+      // 이 면 양 끝 모서리가 둥글면 그만큼 짧게
+      const cm = roundedCorners(x, y), ends = CORNERS.map(([sx, sz], i) => ({ sx, sz, on: !!(cm & (1 << i)) })).filter(c => dx ? c.sx === dx : c.sz === dy);
+      let len = CELL; for (const c of ends) if (c.on) { len -= CORNER_R; if (dx) fz -= c.sz * CORNER_R / 2; else fx -= c.sx * CORNER_R / 2; }
+      const sc = len / CELL;
+      skirt.push([fx + dx * .015, .07, fz + dy * .015, ry, sc]);
       if (dy && CORR.includes(y + dy)) {             // 복도 쪽 벽: 손잡이 레일
-        rails.push([fx, .92, fz + dy * .07, ry]);
+        rails.push([fx, .92, fz + dy * .07, ry, sc]);
         brackets.push([fx - .6, .92, fz + dy * .04, ry], [fx + .6, .92, fz + dy * .04, ry]);
       }
     }
@@ -37,8 +104,13 @@ export function buildArch(scene, signTex) {
     const w = (e - x + 1) * CELL, cx = x * CELL + w / 2;
     lintels.push([cx, 2.4 + (WALL_H - 2.4) / 2, center(y), 0, w, 1, 1]);
   }
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (tile(x, y) === '#') {
+    const cm = roundedCorners(x, y);
+    CORNERS.forEach(([sx, sz], i) => { if (cm & (1 << i)) skirtArc.push([center(x) + sx * (CELL / 2 - CORNER_R), .07, center(y) + sz * (CELL / 2 - CORNER_R), [0, Math.PI / 2, Math.PI, Math.PI * 1.5][[[1, 1], [1, -1], [-1, -1], [-1, 1]].findIndex(([a, b]) => a === sx && b === sz)]]); });
+  }
   const trim = Mat({ color: 0x2c332e, r: .45, env: .25 });
   scene.add(instanced(new RoundedBoxGeometry(CELL, .14, .03, 2, .01), trim, skirt));
+  if (skirtArc.length) scene.add(instanced(new THREE.CylinderGeometry(CORNER_R + .03, CORNER_R + .03, .14, 10, 1, true, 0, Math.PI / 2), trim, skirtArc));
   const steel = Mat({ color: 0xb8bcbc, m: .85, r: .28, env: .6 });
   const rg = new THREE.CylinderGeometry(.025, .025, CELL, 14); rg.rotateZ(Math.PI / 2);
   scene.add(instanced(rg, steel, rails, true));
@@ -84,8 +156,12 @@ export function buildArch(scene, signTex) {
 }
 
 // 형광등: 금속 갓 + 확산판(발광은 기존 mesh가 담당)
+const fixMats = {};
 export function fixtureHousing(scene, x, z) {
   const g = new THREE.Group();
+  fixMats.housing ??= Mat({ color: 0xc8c8c0, m: .5, r: .4, env: .3 }); fixMats.lip ??= Mat({ color: 0x9a9a94, m: .6, r: .35 });
+  const p = prop('fixture', n => fixMats[n]);
+  if (p) { g.add(p); g.position.set(x, WALL_H - .05, z); scene.add(g); return g; }
   const h = new THREE.Mesh(new RoundedBoxGeometry(1.4, .09, .34, 2, .02), Mat({ color: 0xc8c8c0, m: .5, r: .4, env: .3 })); h.position.y = .03; g.add(h);
   for (const s of [-1, 1]) { const lip = new THREE.Mesh(new THREE.BoxGeometry(1.36, .04, .02), Mat({ color: 0x9a9a94, m: .6, r: .35 })); lip.position.set(0, -.03, s * .16); g.add(lip); }
   g.position.set(x, WALL_H - .05, z); scene.add(g);

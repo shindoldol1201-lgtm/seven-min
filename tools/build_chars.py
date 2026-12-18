@@ -162,43 +162,60 @@ export(os.path.join(OUT, 'human.glb'), [body, rig])
 reset()
 Y0 = 1.36
 Mn = {
-    'pelvis': ((0, Y0, 0), .12, .09), 'belly': ((0, Y0 + .16, .0), .095, .075), 'ribs': ((0, Y0 + .4, .0), .14, .1),
-    'chest': ((0, Y0 + .58, -.005), .15, .1), 'sh_c': ((0, Y0 + .68, -.01), .12, .075),
-    'neck_lo': ((0, Y0 + .76, .0), .045, .045), 'neck_hi': ((0, Y0 + .93, .02), .036, .036),
-    'h_lo': ((0, Y0 + .99, .035), .075, .085), 'h_mid': ((0, Y0 + 1.07, .03), .095, .1), 'h_top': ((0, Y0 + 1.17, .015), .06, .07),
+    # 굽은 등 · 깊은 갈비뼈 통 · 잘록한 허리 (앞뒤 두께를 충분히 줘서 납작하지 않게)
+    'pelvis': ((0, Y0, -.01), .125, .1), 'belly': ((0, Y0 + .16, .0), .085, .075), 'ribs': ((0, Y0 + .38, -.01), .155, .14),
+    'chest': ((0, Y0 + .56, -.035), .165, .14), 'sh_c': ((0, Y0 + .68, -.05), .13, .1),
+    'neck_lo': ((0, Y0 + .76, -.02), .06, .058), 'neck_hi': ((0, Y0 + .92, .015), .042, .044),
+    # 길쭉한 두개골: 뒤로 늘어진 뒤통수 + 앞으로 튀어나온 턱
+    'h_lo': ((0, Y0 + .99, .035), .072, .08), 'jaw': ((0, Y0 + .985, .075), .056, .045), 'h_mid': ((0, Y0 + 1.07, .025), .092, .1),
+    'h_top': ((0, Y0 + 1.15, -.005), .075, .085), 'h_back': ((0, Y0 + 1.16, -.07), .06, .065),
+    'h_cap': ((0, Y0 + 1.205, -.02), .04, .045), 'h_bk2': ((0, Y0 + 1.17, -.115), .03, .032), 'jaw2': ((0, Y0 + .975, .1), .03, .025),
+    'pel_lo': ((0, Y0 - .07, -.005), .07, .06),
 }
 for s, sx in (('L', -1), ('R', 1)):
     Mn |= {
-        f'sh{s}': ((sx * .19, Y0 + .64, 0), .052, .05), f'el{s}': ((sx * .23, Y0 - .02, .02), .036, .036),
-        f'wr{s}': ((sx * .25, Y0 - .64, .02), .024, .024), f'pal{s}': ((sx * .255, Y0 - .74, .025), .04, .018),
-        f'hip{s}': ((sx * .12, Y0 - .02, 0), .07, .07), f'kn{s}': ((sx * .125, Y0 - .66, .02), .052, .05),
-        f'an{s}': ((sx * .125, Y0 - 1.3, 0), .03, .03), f'ball{s}': ((sx * .13, Y0 - 1.33, .11), .033, .022), f'toe{s}': ((sx * .135, Y0 - 1.34, .21), .02, .014),
+        f'sh{s}': ((sx * .2, Y0 + .66, -.03), .06, .056), f'bi{s}': ((sx * .215, Y0 + .34, -.005), .046, .044), f'el{s}': ((sx * .23, Y0 - .02, .02), .036, .036),
+        f'fa{s}': ((sx * .24, Y0 - .3, .025), .04, .036), f'wr{s}': ((sx * .25, Y0 - .64, .02), .024, .022), f'pal{s}': ((sx * .255, Y0 - .74, .025), .042, .02),
+        f'hip{s}': ((sx * .12, Y0 - .02, 0), .08, .08), f'th{s}': ((sx * .125, Y0 - .3, .015), .075, .075), f'kn{s}': ((sx * .125, Y0 - .66, .025), .052, .05),
+        f'ca{s}': ((sx * .125, Y0 - .9, -.025), .055, .058), f'an{s}': ((sx * .125, Y0 - 1.3, 0), .03, .03),
+        f'ball{s}': ((sx * .13, Y0 - 1.33, .11), .035, .024), f'toe{s}': ((sx * .135, Y0 - 1.345, .22), .02, .013),
     }
-    for f in range(4):   # 긴 손가락 4개
-        fx = sx * (.235 + f * .014)
-        Mn |= {f'f{s}{f}a': ((fx, Y0 - .88, .03 + (f - 1.5) * .01), .013, .013), f'f{s}{f}b': ((fx + sx * .004, Y0 - 1.04 + abs(f - 1.5) * .025, .06), .008, .008)}
-ME = [('pelvis', 'belly'), ('belly', 'ribs'), ('ribs', 'chest'), ('chest', 'sh_c'), ('sh_c', 'neck_lo'), ('neck_lo', 'neck_hi'), ('neck_hi', 'h_lo'), ('h_lo', 'h_mid'), ('h_mid', 'h_top')]
+    for f in range(4):   # 긴 손가락 4개 + 갈고리 손톱
+        fx = sx * (.233 + f * .015)
+        Mn |= {f'f{s}{f}a': ((fx, Y0 - .88, .03 + (f - 1.5) * .012), .014, .014), f'f{s}{f}b': ((fx + sx * .004, Y0 - 1.04 + abs(f - 1.5) * .025, .065), .009, .009),
+               f'f{s}{f}c': ((fx + sx * .005, Y0 - 1.1 + abs(f - 1.5) * .025, .1), .003, .003)}
+# 키 2.5m 에 비해 너무 가늘었다 → 부위별로 두께를 키운다
+def _fat(k):
+    if k.startswith(('h_', 'jaw')): return 1.12
+    if k.startswith(('f', 'toe', 'ball', 'pal', 'wr', 'an')): return 1.1
+    if k in ('pelvis', 'belly', 'ribs', 'chest', 'sh_c', 'neck_lo', 'neck_hi'): return 1.4
+    return 1.35
+Mn = {k: (p, rx * _fat(k), ry * _fat(k)) for k, (p, rx, ry) in Mn.items()}
+ME = [('pelvis', 'belly'), ('belly', 'ribs'), ('ribs', 'chest'), ('chest', 'sh_c'), ('sh_c', 'neck_lo'), ('neck_lo', 'neck_hi'), ('neck_hi', 'h_lo'),
+      ('h_lo', 'jaw'), ('h_lo', 'h_mid'), ('h_mid', 'h_top'), ('h_mid', 'h_back'), ('h_top', 'h_cap'), ('h_back', 'h_bk2'), ('jaw', 'jaw2'), ('pelvis', 'pel_lo')]
 for s in 'LR':
-    ME += [('sh_c', f'sh{s}'), (f'sh{s}', f'el{s}'), (f'el{s}', f'wr{s}'), (f'wr{s}', f'pal{s}'),
-           ('pelvis', f'hip{s}'), (f'hip{s}', f'kn{s}'), (f'kn{s}', f'an{s}'), (f'an{s}', f'ball{s}'), (f'ball{s}', f'toe{s}')]
-    for f in range(4): ME += [(f'pal{s}', f'f{s}{f}a'), (f'f{s}{f}a', f'f{s}{f}b')]
+    ME += [('sh_c', f'sh{s}'), (f'sh{s}', f'bi{s}'), (f'bi{s}', f'el{s}'), (f'el{s}', f'fa{s}'), (f'fa{s}', f'wr{s}'), (f'wr{s}', f'pal{s}'),
+           ('pelvis', f'hip{s}'), (f'hip{s}', f'th{s}'), (f'th{s}', f'kn{s}'), (f'kn{s}', f'ca{s}'), (f'ca{s}', f'an{s}'), (f'an{s}', f'ball{s}'), (f'ball{s}', f'toe{s}')]
+    for f in range(4): ME += [(f'pal{s}', f'f{s}{f}a'), (f'f{s}{f}a', f'f{s}{f}b'), (f'f{s}{f}b', f'f{s}{f}c')]
 mbody = skin_body('monster', Mn, ME, 'pelvis')
 # 앙상한 갈비뼈(앞), 척추 마디(뒤), 툭 튀어나온 무릎·팔꿈치
 def mbump(p, n):
     x, y, z = p; t = y - Y0; d = 0
-    if .22 < t < .62 and abs(x) < .16:
-        ring = max(0, math.sin((t - .22) * 38)) ** 4
-        if n[2] > 0: d += .022 * ring * min(1, n[2] * 1.6) * (1 - abs(x) / .16)
+    if .22 < t < .62 and abs(x) < .2:
+        ring = max(0, math.sin((t - .22) * 38)) ** 4 * math.sin((t - .22) / .4 * math.pi)
+        if n[2] > 0: d += .02 * ring * min(1, n[2] * 1.6) * (1 - abs(x) / .2) ** 1.5
         if n[2] < -.3 and abs(x) < .04: d += .02 * max(0, math.sin(t * 60)) ** 6
     for (jx, jy) in ((.125, Y0 - .66), (.23, Y0 - .02)):
         dd = math.hypot(abs(x) - jx, y - jy)
         if dd < .06 and n[2] > .2: d += .02 * (1 - dd / .06)
     if .02 < t < .14 and n[2] > .3 and abs(x) < .08: d -= .02   # 움푹 꺼진 배
+    if n[2] < -.2: d += .045 * math.exp(-((t - .6) / .12) ** 2 - (x / .13) ** 2) * -n[2]   # 굽은 등 혹
     if y > Y0 + .9 and n[2] > .1:                                  # 얼굴: 깊은 눈구멍, 벌어진 입, 광대
         g = lambda dx, dy, sx, sy: math.exp(-(dx * dx / (sx * sx) + dy * dy / (sy * sy)))
         d -= .03 * g(abs(x) - .032, y - 2.448, .02, .024) * n[2]
         d -= .035 * g(x, y - 2.358, .016, .038) * n[2]
         d += .008 * g(abs(x) - .05, y - 2.41, .014, .012)
+        d += .012 * g(abs(x) - .03, y - 2.478, .03, .01)            # 툭 튀어나온 눈썹뼈
         d -= .008 * g(abs(x) - .05, y - 2.37, .016, .02)            # 홀쭉한 뺨
     return d
 refine(mbody, Y0 + .88)
@@ -215,7 +232,9 @@ for s, sx in (('L', -1), ('R', 1)):
 mrig = armature('monster', MB)
 mloose = bind(mbody, mrig)
 mfront = max((T(v.co)[2] for v in mbody.data.vertices if abs(T(v.co)[1] - (Y0 + 1.08)) < .012 and abs(T(v.co)[0]) < .02), default=.1)
-meta['monster'] = {'faceZ': round(mfront, 4), 'headY': Y0 + 1.07, 'verts': len(mbody.data.vertices), 'tris': sum(len(p.vertices) - 2 for p in mbody.data.polygons), 'loose': mloose, 'head': head_profile(mbody, Y0 + .9, Y0 + 1.22)}
+fz = lambda yy: max((T(v.co)[2] for v in mbody.data.vertices if abs(T(v.co)[1] - yy) < .008 and abs(T(v.co)[0]) < .012), default=0)
+eyez = max((T(v.co)[2] for v in mbody.data.vertices if abs(T(v.co)[1] - 2.448) < .008 and abs(abs(T(v.co)[0]) - .032) < .008), default=0)
+meta['monster'] = {'eyeZ': round(eyez, 4), 'mouthZ': round(fz(2.358), 4), 'teethZ': round(fz(2.384), 4), 'lowZ': round(fz(2.33), 4), 'faceZ': round(mfront, 4), 'headY': Y0 + 1.07, 'verts': len(mbody.data.vertices), 'tris': sum(len(p.vertices) - 2 for p in mbody.data.polygons), 'loose': mloose, 'head': head_profile(mbody, Y0 + .9, Y0 + 1.22)}
 export(os.path.join(OUT, 'monster.glb'), [mbody, mrig])
 
 with open(os.path.join(OUT, 'chars.json'), 'w') as f: json.dump(meta, f, indent=1)

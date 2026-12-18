@@ -284,26 +284,32 @@ function humanGLB(color, o = {}) {
 // ---------------- 괴물 (Blender 모델) ----------------
 function monsterGLB() {
   const g = new THREE.Group(), body = new THREE.Group();
-  const skin = Mat({ tex: PBR.flesh(), r: .78, bump: 2.2, env: .05 });
+  const skin = Mat({ tex: PBR.flesh(), color: 0x8c7d7a, r: .72, bump: 2.6, env: .05 });
   const dark = Mat({ color: 0x0a0605, r: .9 });
   const { root, bones } = rigged(GLB.monster, () => skin);
   body.add(root);
   const H = bones.head, Y0 = 1.36;
+  const EZ = -.01, MZ = -.005, TZ = -.006, LZ = .001; // 얼굴 표면 위치 보정 (build_chars.py 의 eyeZ/mouthZ 기준)
   const at = (bone, mesh, x, y, z) => { mesh.position.set(x, y, z); return stick(bone, mesh); };
   // 움푹 꺼진 눈구멍, 희미한 눈, 찢어진 입과 이빨
   const eyeM = new THREE.MeshBasicMaterial({ color: 0xffd8a0, fog: false });
   for (const sx of [-1, 1]) {
-    const sock = new THREE.Mesh(new THREE.SphereGeometry(.016, 16, 12), dark); sock.scale.set(1, 1.2, .6); at(H, sock, sx * .032, 2.448, .074);
-    at(H, new THREE.Mesh(new THREE.SphereGeometry(.0034, 8, 6), eyeM), sx * .032, 2.445, .085);
+    const sock = new THREE.Mesh(new THREE.SphereGeometry(.016, 16, 12), dark); sock.scale.set(1, 1.2, .6); at(H, sock, sx * .032, 2.448, .074 + EZ);
+    at(H, new THREE.Mesh(new THREE.SphereGeometry(.0034, 8, 6), eyeM), sx * .032, 2.445, .085 + EZ);
   }
-  const mouth = new THREE.Mesh(new THREE.SphereGeometry(.02, 16, 12), dark); mouth.scale.set(.8, 1.9, .5); at(H, mouth, 0, 2.358, .064);
-  const toothM = Mat({ color: 0xcfc4a4, r: .4 });
+  const mouth = new THREE.Mesh(new THREE.SphereGeometry(.02, 16, 12), dark); mouth.scale.set(.8, 1.9, .5); at(H, mouth, 0, 2.358, .064 + MZ);
+  const toothM = Mat({ color: 0xcfc4a4, r: .4 }), lowTeeth = [];
   for (let i = 0; i < 6; i++) {
-    const x = -.017 + i * .0068, t = new THREE.Mesh(new THREE.ConeGeometry(.0035, .014 + (i % 2) * .006, 6), toothM); t.rotation.x = Math.PI; at(H, t, x * .8, 2.384, .093 - Math.abs(x) * .4);
-    const b = new THREE.Mesh(new THREE.ConeGeometry(.003, .012, 6), toothM); at(H, b, (x + .003) * .8, 2.33, .088 - Math.abs(x) * .4);
+    const x = -.017 + i * .0068, t = new THREE.Mesh(new THREE.ConeGeometry(.0035, .014 + (i % 2) * .006, 6), toothM); t.rotation.x = Math.PI; at(H, t, x * .8, 2.384, .093 + TZ - Math.abs(x) * .4);
+    const b = new THREE.Mesh(new THREE.ConeGeometry(.003, .012, 6), toothM); at(H, b, (x + .003) * .8, 2.33, .088 + LZ - Math.abs(x) * .4); lowTeeth.push(b);
   }
+  // 먹는 연출용: 입 벌리기 (뼈 공간에서의 '아래' 방향을 미리 구해 둔다)
+  body.updateMatrixWorld(true);
+  const down = new THREE.Vector3(0, -1, 0).applyQuaternion(H.getWorldQuaternion(new THREE.Quaternion()).invert()).divideScalar(H.getWorldScale(new THREE.Vector3()).x);
+  const mouthS = mouth.scale.clone(), teethP = lowTeeth.map(t => t.position.clone());
+  const openMouth = v => { mouth.scale.set(mouthS.x * (1 + v * .5), mouthS.y * (1 + v * 2.4), mouthS.z * (1 + v * .6)); lowTeeth.forEach((t, i) => t.position.copy(teethP[i]).addScaledVector(down, v * .065)); };
   g.add(body);
-  const u = { body, legL: P(), legR: P(), kneeL: P(), kneeR: P(), armL: P(), armR: P(), elbowL: P(), elbowR: P(), torso: P(), neck: P(), head: H, phase: 0 };
+  const u = { body, legL: P(), legR: P(), kneeL: P(), kneeR: P(), armL: P(), armR: P(), elbowL: P(), elbowR: P(), torso: P(), neck: P(), head: H, phase: 0, openMouth };
   u.torso.rotation.x = .75; u.neck.rotation.z = .45; u.neck.rotation.x = -.5;
   driver(g, bones, [[u.legL, 'thighL'], [u.legR, 'thighR'], [u.kneeL, 'shinL'], [u.kneeR, 'shinR'], [u.torso, 'spine'], [u.neck, 'neck'], [u.armL, 'upperarmL'], [u.armR, 'upperarmR'], [u.elbowL, 'forearmL'], [u.elbowR, 'forearmR']]);
   g.userData = u;
@@ -319,6 +325,7 @@ export function animateWalk(h, speed, dt, monsterLike = false) {
   u.legL.rotation.x = sw; u.legR.rotation.x = -sw;
   if (u.kneeL) { u.kneeL.rotation.x = knee(u.phase); u.kneeR.rotation.x = knee(u.phase + Math.PI); }
   if (monsterLike) {
+    u.torso.rotation.x = .75; u.neck.rotation.x = -.5; u.openMouth?.(0);
     u.armL.rotation.x = -.45 - sw * .4 + Math.sin(u.phase * 3.1) * .05; u.armR.rotation.x = -.45 + sw * .4;
     if (u.elbowL) { u.elbowL.rotation.x = -.35 - Math.sin(u.phase * 1.3) * .1; u.elbowR.rotation.x = -.5; }
     u.neck.rotation.z = .45 + Math.sin(u.phase * .7) * .15 + (Math.random() < .01 ? (Math.random() - .5) * .8 : 0);
@@ -463,4 +470,18 @@ export function rubble() {
   }
   for (let i = 0; i < 3; i++) { const b = new THREE.Mesh(new RoundedBoxGeometry(.15, .15, 2.6, 2, .02), Mat({ color: 0x3a3a3a, m: .6, r: .5, tex: PBR.metal([60, 60, 60]) })); b.position.set((Math.random() - .5), 1 + Math.random() * 1.5, 0); b.rotation.set(Math.random() - .5, Math.random() * 3, Math.random() - .5); b.castShadow = true; g.add(b); }
   return g;
+}
+
+// 먹는 자세: w = 덮친 자세 → 엎드려 먹는 자세 블렌드, bite = 물어뜯는 순간(0..1)
+export function eatPose(h, t, w, bite = 0) {
+  const u = h.userData, L = (a, b) => a + (b - a) * w;
+  u.legL.rotation.x = L(-.9, -1.35); u.legR.rotation.x = L(-.5, -1.25);
+  if (u.kneeL) { u.kneeL.rotation.x = L(1.1, 2.1); u.kneeR.rotation.x = L(.9, 2.0); }
+  u.torso.rotation.x = L(1.0, 1.35) + bite * .18;
+  u.armL.rotation.x = L(-1.7, -1.05) + Math.sin(t * 5.3) * .06; u.armR.rotation.x = L(-1.6, -1.15) + Math.sin(t * 4.1 + 1) * .06;
+  if (u.elbowL) { u.elbowL.rotation.x = L(-.2, -.75); u.elbowR.rotation.x = L(-.3, -.7); }
+  u.neck.rotation.x = L(-.5, -.3) + bite * .15 - (1 - bite) * .1;
+  u.neck.rotation.z = .25 + Math.sin(t * 3.7) * .2 + bite * Math.sin(t * 23) * .12;
+  u.body.position.y = L(-.1, -.62) + Math.abs(Math.sin(t * 2.4)) * .02;
+  u.openMouth?.(.15 + w * .85 * (1 - bite * .85));
 }

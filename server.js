@@ -123,7 +123,7 @@ function newMonster() {
   return { x: center(MSPAWN[0]), z: center(MSPAWN[1]), ry: Math.PI, state: 'sleep', goal: null, path: null, repath: 0,
     moving: false, wait: 0, target: null, lastKnown: null, searchT: 0, ambushUntil: 0, checkLocker: null, roar: 0 };
 }
-const monSpeed = s => ({ patrol: 2.2, investigate: 3.4, search: 2.7, hunt: 2.9, chase: Math.min(5.3, 4.6 + 0.12 * (G.loop - 1) + 0.12 * G.floor + (G.st.rage ? 0.3 : 0)), locker: 3.4 })[s] ?? 0;
+const monSpeed = s => (({ patrol: 2.2, investigate: FL.blind ? 3.9 : 3.4, search: 2.7, hunt: 2.4, lure: 3.6, chase: Math.min(5.2, 4.6 + 0.1 * (G.loop - 1) + 0.05 * G.floor + (G.st.rage ? 0.3 : 0)), locker: 3.4 })[s] ?? 0) * (FL.statue ? 1.45 : 1);
 
 function setGoal(m, x, y) {
   const [gx, gy] = nearestWalkable(x, y);
@@ -197,10 +197,11 @@ function perceive(m) {
     if (!inside(p)) continue;
     const d = dist(m, p);
     if (p.hidden) continue;
-    const range = (p.flash ? 20 : 12) * (p.crouch ? 0.65 : 1) * (FL.dark && !p.flash ? 0.8 : 1);
+    const range = FL.blind ? 2.2 : (p.flash ? 20 : 12) * (p.crouch ? 0.65 : 1) * (FL.dark && !p.flash ? 0.8 : 1) * (FL.fog ? 0.6 : 1);
     const ang = angDiff(Math.atan2(p.x - m.x, p.z - m.z), m.ry);
-    if (d < range && (ang < 1.1 || d < 3.5 || m.state === 'chase') && lineOfSight(m.x, m.z, p.x, p.z, G.st)) { if (d < sd) { sd = d; seen = p; } }
-    const nr = [0, 8, 18][p.noise ?? 0];
+    // 쫓는 중에도 등 뒤까지 보이진 않는다 (시야 약 200도)
+    if (d < range && (ang < 1.1 || d < 3 || (m.state === 'chase' && ang < 1.75)) && lineOfSight(m.x, m.z, p.x, p.z, G.st)) { if (d < sd) { sd = d; seen = p; } }
+    const nr = [0, 8, 18][p.noise ?? 0] * (FL.blind ? 1.7 : 1);
     if (d < nr && d < hd) { hd = d; heard = { x: p.x, z: p.z }; }
   }
   return { seen, heard };
@@ -230,20 +231,38 @@ function updateMonster(dt) {
   if (G.t < T.monsterWake) { m.state = 'sleep'; m.moving = false; return; }
   if (m.state === 'sleep') { m.state = 'wake'; m.wait = 1.6; broadcast({ t: 'event', e: 'wake' }); }
   if (m.wait > 0) { m.wait -= dt; m.moving = false; return; }
+  // 인형 층: 누군가 정면으로 보고 있으면 얼어붙는다
+  if (FL.statue) {
+    m.frozen = [...players.values()].some(p => inside(p) && !p.hidden && dist(m, p) < (p.flash ? 22 : 9) &&
+      angDiff(Math.atan2(m.x - p.x, m.z - p.z), p.ry ?? 0) < 0.6 && lineOfSight(p.x, p.z, m.x, m.z, G.st));
+    if (m.frozen) { m.moving = false; return; }
+  }
 
-  const { seen, heard } = perceive(m);
+  // 유리병: 쫓던 중이라도 깨지는 소리 쪽으로 홱 돌아간다 (바로 앞에 있는 사람만 예외)
+  if (G.lure) {
+    const near = [...players.values()].find(p => inside(p) && !p.hidden && dist(m, p) < 2.6);
+    if (!near) { if (m.state === 'chase') broadcast({ t: 'event', e: 'lured' }); m.state = 'lure'; m.target = null; m.lureUntil = G.t + 7; m.lureAt = G.t; m.wait = Math.max(m.wait ?? 0, .5); setGoal(m, cellOf(G.lure.x), cellOf(G.lure.z)); }
+    G.lure = null;
+  }
+  let { seen, heard } = perceive(m);
+  if (m.state === 'lure') {
+    if (seen && (G.t - m.lureAt < 2.5 || dist(m, seen) > 1.6)) seen = null;     // 병 쪽에 정신이 팔려 있다 (처음 2.5초는 아무도 안 본다)
+    heard = null;
+    if (G.t > m.lureUntil) { m.state = 'search'; m.searchT = 4; }
+  }
   if (seen) {
     if (m.state !== 'chase' || m.target !== seen.id) broadcast({ t: 'chase', id: seen.id });
     m.state = 'chase'; m.target = seen.id; m.lastKnown = { x: seen.x, z: seen.z }; m.searchT = 0; m.lastSeenT = G.t;
   } else if (G.noiseEvent) { m.state = 'investigate'; setGoal(m, cellOf(G.noiseEvent.x), cellOf(G.noiseEvent.z)); }
   else if (heard && m.state !== 'chase' && m.state !== 'locker') { m.state = 'investigate'; setGoal(m, cellOf(heard.x), cellOf(heard.z)); }
   // 사냥: 가끔 누군가의 냄새를 맡고 그 근처로 곧장 온다
-  else if ((m.state === 'patrol' || m.state === 'idle' || m.state === 'ambush') && G.t >= G.huntAt) {
-    G.huntAt = G.t + rnd(40, 65) * K;
-    const prey = [...players.values()].filter(q => inside(q) && !q.hidden);
+  else if (!FL.blind && !FL.statue && (m.state === 'patrol' || m.state === 'idle' || m.state === 'ambush') && G.t >= G.huntAt) {
+    G.huntAt = G.t + rnd(75, 110) * K;
+    // 웅크리고 있거나 숨은 사람 냄새는 못 맡는다. 대충 근처(±4칸)까지만 온다.
+    const prey = [...players.values()].filter(q => inside(q) && !q.hidden && !q.crouch);
     if (prey.length) {
       const q = pick(prey); m.state = 'hunt'; m.searchT = 0;
-      setGoal(m, cellOf(q.x) + Math.round(rnd(-2, 2)), cellOf(q.z) + Math.round(rnd(-2, 2)));
+      setGoal(m, cellOf(q.x) + Math.round(rnd(-4, 4)), cellOf(q.z) + Math.round(rnd(-4, 4)));
       send(q, { t: 'event', e: 'hunt' });
     }
   }
@@ -255,8 +274,8 @@ function updateMonster(dt) {
       const p = players.get(m.target);
       // 숨는 걸 봤다면 그 사물함으로
       if (p && p.hidden && p.seenHiding) { m.state = 'locker'; m.checkLocker = p.hidden; const [lx, ly] = p.hidden; const adj = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dy]) => [lx + dx, ly + dy]).find(([x, y]) => walkable(x, y)) ?? [lx, ly + 1]; setGoal(m, adj[0], adj[1]); break; }
-      // 시야에서 막 사라진 직후 1.6초 동안은 냄새로 쫓아온다
-      if (!seen && p && inside(p) && !p.hidden && G.t - (m.lastSeenT ?? -9) < 1.6) m.lastKnown = { x: p.x, z: p.z };
+      // 시야에서 막 사라진 직후 0.6초만 따라 꺾는다 (모퉁이를 돌면 놓친다)
+      if (!seen && p && inside(p) && !p.hidden && G.t - (m.lastSeenT ?? -9) < 0.6) m.lastKnown = { x: p.x, z: p.z };
       const tgt = seen && seen.id === m.target ? seen : m.lastKnown;
       const direct = seen ? { x: seen.x, z: seen.z } : null;
       if (!direct) setGoal(m, cellOf(tgt.x), cellOf(tgt.z));
@@ -271,7 +290,8 @@ function updateMonster(dt) {
       break;
     }
     case 'investigate': if (moveAlong(m, monSpeed('investigate'), dt)) { m.state = 'search'; m.searchT = 5; } break;
-    case 'hunt': if (moveAlong(m, monSpeed('hunt'), dt)) { m.state = 'search'; m.searchT = 7; } break;
+    case 'hunt': if (moveAlong(m, monSpeed('hunt'), dt)) { m.state = 'search'; m.searchT = 5; } break;
+    case 'lure': if (moveAlong(m, monSpeed('lure'), dt)) { m.wait = 2.5; m.state = 'search'; m.searchT = 4; } break;
     case 'patrol': if (moveAlong(m, monSpeed('patrol'), dt)) { m.wait = rnd(0.5, 2); m.state = 'idle'; } break;
     case 'locker': {
       if (moveAlong(m, monSpeed('locker'), dt)) {
@@ -300,7 +320,8 @@ function updateMonster(dt) {
     if (!inside(p) || p.hidden) continue;
     if (dist(m, p) < 1.05 && G.t >= (p.invuln ?? 0)) {
       hurtPlayer(p, 'monster', m);
-      m.wait = p.alive ? 1.5 : 2.5; m.state = p.alive ? 'search' : 'idle'; m.searchT = 4; m.target = null;
+      if (!p.alive) { m.ry = Math.atan2(p.x - m.x, p.z - m.z); broadcast({ t: 'eat', id: p.id, x: p.x, z: p.z, mx: m.x, mz: m.z, ry: m.ry }); }
+      m.wait = p.alive ? 1.5 : 4; m.state = p.alive ? 'search' : 'idle'; m.searchT = 4; m.target = null;
       if (p.alive) broadcast({ t: 'event', e: 'roar' });
     }
   }
@@ -354,7 +375,7 @@ function spawnPlayers() {
 function startLoop(fresh) {
   if (fresh) { G.loop = 1; loadFloor(START_FLOOR); }
   G.t = 0; G.st = {}; G.levers = {}; G.synced = false; G.fired = new Set(); G.hands = []; G.resetAt = 0;
-  G.sensors = []; G.curTracks = {}; G.curHeat.fill(0); G.curLockers = new Map(); G.recT = 0; G.noiseEvent = null;
+  G.sensors = []; G.curTracks = {}; G.curHeat.fill(0); G.curLockers = new Map(); G.recT = 0; G.noiseEvent = null; G.lure = null;
   G.phase = 'run';
   G.huntAt = T.monsterWake + 30 * K;
   if (FL.kind === 'valves') G.st.valves = VALVES.map((_, i) => G.keptValves.includes(i) ? 1 : 0);
@@ -388,6 +409,9 @@ function fireEvent(name) {
       return;
     case 'blackout': G.st.blackout = true; break;
     case 'blackoutEnd': G.st.blackout = false; break;
+    default:
+      if (name.startsWith('blackoutEnd')) { G.st.blackout = false; broadcast({ t: 'event', e: 'blackoutEnd' }); return; }
+      if (name.startsWith('blackout')) { G.st.blackout = true; broadcast({ t: 'event', e: 'blackout' }); return; }
   }
   broadcast({ t: 'event', e: name });
 }
@@ -459,7 +483,7 @@ function tick() {
       tr.pts.push([+G.t.toFixed(2), +p.x.toFixed(2), +p.z.toFixed(2), +p.ry.toFixed(2), p.crouch ? 1 : 0, p.hidden ? 1 : 0]);
     }
   }
-  if (G.loop >= 4 && !mim && G.t >= T.monsterWake + 5 * K) mim = spawnMimic() ?? { gone: true };
+  if (G.loop >= (FL.mimicLoop ?? 4) && !mim && G.t >= T.monsterWake + 5 * K) mim = spawnMimic() ?? { gone: true };
   updateMonster(TICK);
   updateMimic(TICK);
 
@@ -488,7 +512,7 @@ function snapshot() {
   broadcast({
     t: 's', time: +G.t.toFixed(2), loop: G.loop, st: G.st, levers: G.levers, synced: G.synced,
     players: [...players.values()].map(p => ({ id: p.id, hp: p.hp ?? MAX_HP, x: +p.x.toFixed(2), z: +p.z.toFixed(2), ry: +p.ry.toFixed(2), cr: p.crouch ? 1 : 0, fl: p.flash ? 1 : 0, al: p.alive ? 1 : 0, es: p.escaped ? 1 : 0, hd: p.hidden, cm: p.cam ? 1 : 0 })),
-    mon: { x: +mon.x.toFixed(2), z: +mon.z.toFixed(2), ry: +mon.ry.toFixed(2), s: mon.state, mv: mon.moving ? 1 : 0, sp: +monSpeed(mon.state).toFixed(1) },
+    mon: { x: +mon.x.toFixed(2), z: +mon.z.toFixed(2), ry: +mon.ry.toFixed(2), s: mon.state, mv: mon.moving ? 1 : 0, sp: +monSpeed(mon.state).toFixed(1), fz: mon.frozen ? 1 : 0 },
     mim: mim && !mim.gone ? { x: +mim.x.toFixed(2), z: +mim.z.toFixed(2), ry: +mim.ry.toFixed(2), pid: mim.pid, name: mim.name, color: mim.color, mode: mim.mode, mv: mim.moving ? 1 : 0 } : null,
   });
 }
@@ -581,7 +605,7 @@ wss.on('connection', ws => {
         if ((p.bottles ?? 0) >= BOTTLE_MAX) { send(p, { t: 'toast', msg: '던질 병이 없다.' }); break; }
         if (Math.hypot(m.x - p.x, m.z - p.z) > BOTTLE_RANGE || solid(cellOf(m.x), cellOf(m.z), G.st)) break;
         p.bottles = (p.bottles ?? 0) + 1;
-        G.noiseEvent = { x: m.x, z: m.z };
+        G.lure = { x: m.x, z: m.z };
         broadcast({ t: 'bottle', by: p.id, fx: p.x, fz: p.z, x: m.x, z: m.z, left: BOTTLE_MAX - p.bottles });
         break;
       }
