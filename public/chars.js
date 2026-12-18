@@ -1,7 +1,7 @@
 // 유기적인 캐릭터·괴물·소품. 캡슐 대신 굵기가 변하는 곡선 팔다리, 관절, 손가락, 얼굴 굴곡.
 import * as THREE from '/lib/three.module.js';
 import { RoundedBoxGeometry } from '/jsm/geometries/RoundedBoxGeometry.js';
-import { mergeVertices } from '/jsm/utils/BufferGeometryUtils.js';
+import { mergeVertices, mergeGeometries } from '/jsm/utils/BufferGeometryUtils.js';
 import { PBR } from './pbr.js';
 import { GLTFLoader } from '/jsm/loaders/GLTFLoader.js';
 import * as SkeletonUtils from '/jsm/utils/SkeletonUtils.js';
@@ -284,30 +284,68 @@ function humanGLB(color, o = {}) {
 // ---------------- 괴물 (Blender 모델) ----------------
 function monsterGLB() {
   const g = new THREE.Group(), body = new THREE.Group();
-  const skin = Mat({ tex: PBR.flesh(), color: 0x8c7d7a, r: .72, bump: 2.6, env: .05 });
-  const dark = Mat({ color: 0x0a0605, r: .9 });
+  // 물에 불은 시체 같은 잿빛 피부 (살짝 젖은 광택)
+  const skin = Mat({ tex: PBR.flesh(), color: 0x9aa59c, r: .8, bump: 3.2, env: .06 });
+  const dark = Mat({ color: 0x050303, r: .9 });
   const { root, bones } = rigged(GLB.monster, () => skin);
   body.add(root);
   const H = bones.head, Y0 = 1.36;
-  const EZ = -.01, MZ = -.005, TZ = -.006, LZ = .001; // 얼굴 표면 위치 보정 (build_chars.py 의 eyeZ/mouthZ 기준)
+  const EZ = -.01, MZ = -.005, TZ = -.003, LZ = .001; // 얼굴 표면 위치 보정 (build_chars.py 의 eyeZ/mouthZ 기준)
   const at = (bone, mesh, x, y, z) => { mesh.position.set(x, y, z); return stick(bone, mesh); };
-  // 움푹 꺼진 눈구멍, 희미한 눈, 찢어진 입과 이빨
-  const eyeM = new THREE.MeshBasicMaterial({ color: 0xffd8a0, fog: false });
+  // 깊고 검은 눈구멍 속 바늘 끝 같은 눈빛
+  const eyeM = new THREE.MeshBasicMaterial({ color: 0xfff2c8, fog: false });
   for (const sx of [-1, 1]) {
-    const sock = new THREE.Mesh(new THREE.SphereGeometry(.016, 16, 12), dark); sock.scale.set(1, 1.2, .6); at(H, sock, sx * .032, 2.448, .074 + EZ);
-    at(H, new THREE.Mesh(new THREE.SphereGeometry(.0034, 8, 6), eyeM), sx * .032, 2.445, .085 + EZ);
+    const sock = new THREE.Mesh(new THREE.SphereGeometry(.019, 16, 12), dark); sock.scale.set(1.1, 1.25, .6); at(H, sock, sx * .032, 2.448, .074 + EZ);
+    at(H, new THREE.Mesh(new THREE.SphereGeometry(.0042, 10, 8), eyeM), sx * .031, 2.444, .086 + EZ);
   }
-  const mouth = new THREE.Mesh(new THREE.SphereGeometry(.02, 16, 12), dark); mouth.scale.set(.8, 1.9, .5); at(H, mouth, 0, 2.358, .064 + MZ);
-  const toothM = Mat({ color: 0xcfc4a4, r: .4 }), lowTeeth = [];
-  for (let i = 0; i < 6; i++) {
-    const x = -.017 + i * .0068, t = new THREE.Mesh(new THREE.ConeGeometry(.0035, .014 + (i % 2) * .006, 6), toothM); t.rotation.x = Math.PI; at(H, t, x * .8, 2.384, .093 + TZ - Math.abs(x) * .4);
-    const b = new THREE.Mesh(new THREE.ConeGeometry(.003, .012, 6), toothM); at(H, b, (x + .003) * .8, 2.33, .088 + LZ - Math.abs(x) * .4); lowTeeth.push(b);
+  // 양 볼까지 찢어진 입 + 바늘 같은 누런 이빨 두 줄
+  const mouth = new THREE.Mesh(new THREE.SphereGeometry(.02, 20, 12), dark); mouth.scale.set(2.5, 1.6, .5); at(H, mouth, 0, 2.358, .062 + MZ);
+  const toothM = Mat({ color: 0xbfae86, r: .35 }), gumM = Mat({ color: 0x3a0c0c, r: .5 }), lowTeeth = [];
+  const curve = x => -x * x * 6;   // 얼굴 곡면을 따라 뒤로
+  for (let i = 0; i < 11; i++) {
+    const x = -.045 + i * .009, up = x * x * 6;
+    const t = new THREE.Mesh(new THREE.ConeGeometry(.0032, .016 + ((i * 7) % 3) * .006, 5), toothM); t.rotation.x = Math.PI; t.rotation.z = x * 3;
+    at(H, t, x, 2.382 + up, .093 + TZ + curve(x));
+    const b = new THREE.Mesh(new THREE.ConeGeometry(.003, .014 + ((i * 5) % 3) * .005, 5), toothM); b.rotation.z = -x * 3;
+    at(H, b, x + .004, 2.334 + up, .088 + LZ + curve(x)); lowTeeth.push(b);
+  }
+  const gum = new THREE.Mesh(new THREE.TorusGeometry(.04, .004, 6, 20, Math.PI), gumM); gum.rotation.z = Math.PI; gum.scale.set(1.15, .25, 1); at(H, gum, 0, 2.392, .086 + TZ);
+  // 길고 젖은 검은 머리카락 (일부는 얼굴 앞으로 늘어진다)
+  {
+    const hairM = Mat({ color: 0x08080a, r: .45, env: .5 });
+    const geos = [], rnd = (i, k) => { const v = Math.sin(i * 12.9898 + k * 78.233) * 43758.5453; return v - Math.floor(v); };
+    const C = new THREE.Vector3(0, 2.45, -.02);
+    for (let i = 0; i < 110; i++) {
+      const front = i < 14;                                   // 앞머리 몇 가닥
+      const th = front ? -Math.PI / 2 + (rnd(i, 1) - .5) * 1.1 : Math.PI / 2 + (rnd(i, 1) - .5) * Math.PI * 1.45;   // +z 가 얼굴
+      const ph = front ? .35 + rnd(i, 2) * .25 : .25 + rnd(i, 2) * .95;
+      const dir = new THREE.Vector3(Math.cos(th) * Math.sin(ph), Math.cos(ph), -Math.sin(th) * Math.sin(ph));
+      const r0 = C.clone().add(dir.clone().multiply(new THREE.Vector3(.095, .13, .12)));
+      const len = front ? .3 + rnd(i, 3) * .18 : .4 + rnd(i, 3) * .45, out = dir.clone().setY(0).normalize();
+      const pts = [];
+      for (let k = 0; k <= 8; k++) {
+        const t = k / 8, sag = Math.min(1, t * 3);
+        pts.push(r0.clone().addScaledVector(out, .035 * sag + (front ? .02 : .0) * t).add(new THREE.Vector3((rnd(i, k + 5) - .5) * .02 * t, -len * t * t * .4 - len * t * .6 + dir.y * .03 * (1 - sag), (rnd(i, k + 9) - .5) * .02 * t)));
+      }
+      const tube = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 14, .0022 + rnd(i, 4) * .0022, 3, false);
+      geos.push(tube);
+    }
+    const hair = new THREE.Mesh(mergeGeometries(geos), hairM); hair.castShadow = true; stick(H, hair);
+  }
+  // 손끝의 검은 갈고리 발톱
+  const clawM = Mat({ color: 0x14100c, r: .3, env: .3 });
+  for (const [s, sx] of [['L', -1], ['R', 1]]) {
+    const hb = bones['hand' + s]; if (!hb) continue;
+    for (let f = 0; f < 4; f++) {
+      const c = new THREE.Mesh(new THREE.ConeGeometry(.0065, .07, 6), clawM); c.rotation.x = Math.PI * .82;
+      at(hb, c, sx * (.233 + f * .015 + .006), Y0 - 1.13 + Math.abs(f - 1.5) * .025, .11);
+    }
   }
   // 먹는 연출용: 입 벌리기 (뼈 공간에서의 '아래' 방향을 미리 구해 둔다)
   body.updateMatrixWorld(true);
   const down = new THREE.Vector3(0, -1, 0).applyQuaternion(H.getWorldQuaternion(new THREE.Quaternion()).invert()).divideScalar(H.getWorldScale(new THREE.Vector3()).x);
   const mouthS = mouth.scale.clone(), teethP = lowTeeth.map(t => t.position.clone());
-  const openMouth = v => { mouth.scale.set(mouthS.x * (1 + v * .5), mouthS.y * (1 + v * 2.4), mouthS.z * (1 + v * .6)); lowTeeth.forEach((t, i) => t.position.copy(teethP[i]).addScaledVector(down, v * .065)); };
+  const openMouth = v => { mouth.scale.set(mouthS.x * (1 + v * .3), mouthS.y * (1 + v * 2.8), mouthS.z * (1 + v * .6)); lowTeeth.forEach((t, i) => t.position.copy(teethP[i]).addScaledVector(down, v * .065)); };
   g.add(body);
   const u = { body, legL: P(), legR: P(), kneeL: P(), kneeR: P(), armL: P(), armR: P(), elbowL: P(), elbowR: P(), torso: P(), neck: P(), head: H, phase: 0, openMouth };
   u.torso.rotation.x = .75; u.neck.rotation.z = .45; u.neck.rotation.x = -.5;

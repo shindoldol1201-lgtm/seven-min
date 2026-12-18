@@ -203,17 +203,21 @@ def mbump(p, n):
     x, y, z = p; t = y - Y0; d = 0
     if .22 < t < .62 and abs(x) < .2:
         ring = max(0, math.sin((t - .22) * 38)) ** 4 * math.sin((t - .22) / .4 * math.pi)
-        if n[2] > 0: d += .02 * ring * min(1, n[2] * 1.6) * (1 - abs(x) / .2) ** 1.5
-        if n[2] < -.3 and abs(x) < .04: d += .02 * max(0, math.sin(t * 60)) ** 6
+        if n[2] > 0: d += .034 * ring * min(1, n[2] * 1.6) * (1 - abs(x) / .2) ** 1.2
+        if abs(n[0]) > .4: d += .02 * ring * abs(n[0])                                   # 옆구리까지 드러난 갈비뼈
+        if n[2] < -.3 and abs(x) < .045: d += .034 * max(0, math.sin(t * 60)) ** 6 * (1 - abs(x) / .045)   # 척추 마디
     for (jx, jy) in ((.125, Y0 - .66), (.23, Y0 - .02)):
         dd = math.hypot(abs(x) - jx, y - jy)
         if dd < .06 and n[2] > .2: d += .02 * (1 - dd / .06)
-    if .02 < t < .14 and n[2] > .3 and abs(x) < .08: d -= .02   # 움푹 꺼진 배
+    if .0 < t < .2 and n[2] > .3 and abs(x) < .1: d -= .035 * math.sin(t / .2 * math.pi) * (1 - abs(x) / .1)   # 푹 꺼진 배
+    if .66 < t < .74 and n[2] > .2 and .04 < abs(x) < .2: d += .018 * math.sin((t - .66) / .08 * math.pi)  # 쇄골
     if n[2] < -.2: d += .045 * math.exp(-((t - .6) / .12) ** 2 - (x / .13) ** 2) * -n[2]   # 굽은 등 혹
     if y > Y0 + .9 and n[2] > .1:                                  # 얼굴: 깊은 눈구멍, 벌어진 입, 광대
         g = lambda dx, dy, sx, sy: math.exp(-(dx * dx / (sx * sx) + dy * dy / (sy * sy)))
         d -= .03 * g(abs(x) - .032, y - 2.448, .02, .024) * n[2]
         d -= .035 * g(x, y - 2.358, .016, .038) * n[2]
+        d -= .022 * g(x, y - 2.362 - x * x * 6, .055, .007) * n[2]      # 양 볼까지 찢어진 입
+        d -= .012 * g(abs(x) - .055, y - 2.39, .02, .03)               # 더 홀쭉한 뺨
         d += .008 * g(abs(x) - .05, y - 2.41, .014, .012)
         d += .012 * g(abs(x) - .03, y - 2.478, .03, .01)            # 툭 튀어나온 눈썹뼈
         d -= .008 * g(abs(x) - .05, y - 2.37, .016, .02)            # 홀쭉한 뺨

@@ -63,7 +63,7 @@ const G = {
 };
 let mon, mim;
 
-let SPAWNS, MSPAWN, LEVERS, PANEL, FUSES, VALVES, ROOM_SPOTS, FL;
+let KIT_SPOTS = [], SPAWNS, MSPAWN, LEVERS, PANEL, FUSES, VALVES, ROOM_SPOTS, FL;
 // 층 불러오기: 맵, 이벤트 시각, 주요 위치
 function loadFloor(i) {
   setFloor(i); FL = MAPMOD.FLOOR; G.floor = MAPMOD.FLOOR_I;
@@ -74,6 +74,9 @@ function loadFloor(i) {
   PANEL = find('V')[0]; FUSES = find('K'); VALVES = find('Q');
   const walk = []; for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (!solid(x, y, {}) && !'CFE'.includes(tile(x, y))) walk.push([x, y]);
   ROOM_SPOTS = walk.filter(([x, y]) => (x + y * 3) % 7 === 0);
+  // 구급상자 자리: 벽에 붙은 바닥칸, 시작 지점·특수 칸에서 떨어진 곳
+  const wallish = (x, y) => [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) => tile(x + dx, y + dy) === '#');
+  KIT_SPOTS = walk.filter(([x, y]) => tile(x, y) === '.' && wallish(x, y) && SPAWNS.every(([sx, sz]) => Math.hypot(center(x) - sx, center(y) - sz) > 6 * CELL));
   learn.heat.fill(0); learn.lockerUse.clear(); learn.tracks = [];
   G.keptFuses = [];   // 제어반에 이미 끼운 퓨즈는 루프가 바뀌어도 남는다
   G.keptValves = [];  // 잠근 밸브도 남는다
@@ -81,7 +84,8 @@ function loadFloor(i) {
 // 탈출구가 열리는 시각: 루프가 끝나기 전에는 반드시 열리게
 const openAt = wait => Math.max(G.t + 5, Math.min(G.t + wait, LOOP - 12));
 const START_FLOOR = +process.env.FLOOR || 0;
-const MAX_HP = 2;
+const MAX_HP = 3;
+const KITS = 3;      // 루프마다 맵에 놓이는 구급상자 수 (생명 1칸 회복)
 loadFloor(START_FLOOR);
 
 const rnd = (a = 0, b = 1) => a + Math.random() * (b - a);
@@ -379,6 +383,11 @@ function startLoop(fresh) {
   G.phase = 'run';
   G.huntAt = T.monsterWake + 30 * K;
   if (FL.kind === 'valves') G.st.valves = VALVES.map((_, i) => G.keptValves.includes(i) ? 1 : 0);
+  { // 구급상자: 서로 8칸 이상 떨어진 3곳
+    const kits = [], pool = [...KIT_SPOTS].sort(() => Math.random() - .5);
+    for (const c of pool) { if (kits.length >= KITS) break; if (kits.every(k => Math.hypot(k[0] - c[0], k[1] - c[1]) >= 8)) kits.push(c); }
+    G.st.kits = kits.map(([x, y]) => [x, y, 0]);
+  }
   if (FL.kind === 'fuses') { const kept = G.keptFuses ?? []; G.st.fuses = FUSES.map((_, i) => kept.includes(i) ? -1 : 0); G.st.fuseIn = kept.length; }
   mon = newMonster(); mim = null;
   spawnPlayers();
@@ -533,7 +542,7 @@ wss.on('connection', ws => {
       const used = new Set([...players.values()].map(q => q.color));
       p.color = COLORS.find(c => !used.has(c)) ?? COLORS[p.id % COLORS.length];
       players.set(p.id, p);
-      send(p, { t: 'welcome', id: p.id, color: p.color, dev: DEV, len: LOOP, T, lan: lanIPs().map(ip => `${ip}:${PORT}`), online: onlineURL });
+      send(p, { t: 'welcome', id: p.id, color: p.color, maxHp: MAX_HP, dev: DEV, len: LOOP, T, lan: lanIPs().map(ip => `${ip}:${PORT}`), online: onlineURL });
       if (G.phase === 'run') {
         const [x, z] = SPAWNS[p.id % SPAWNS.length]; Object.assign(p, { x, z, ry: Math.PI / 2, alive: true, escaped: false, hidden: null, burn: 0, hands: 0, sensors: 0, bottles: 0, hp: MAX_HP, invuln: 0, valveI: null });
         send(p, { t: 'loop', floor: G.floor, loop: G.loop, len: LOOP, T, ghosts: learn.tracks[G.loop - 1] ?? null, spawns: { [p.id]: [x, z, p.ry] }, late: true });
@@ -568,6 +577,15 @@ wss.on('connection', ws => {
       }
       case 'unhide': unhide(p); break;
       case 'lever': if (m.which === 'A' || m.which === 'B') pullLever(p, m.which); break;
+      case 'heal': {     // 구급상자: 생명 1칸 회복 (한 번 쓰면 이번 루프엔 끝)
+        if (!inside(p) || p.hidden) break;
+        const k = G.st.kits?.[m.i | 0]; if (!k || k[2]) break;
+        if (Math.hypot(center(k[0]) - p.x, center(k[1]) - p.z) > CELL) break;
+        if ((p.hp ?? MAX_HP) >= MAX_HP) { send(p, { t: 'toast', msg: '다친 데가 없다. 아껴 두자.' }); break; }
+        k[2] = p.id; p.hp = (p.hp ?? MAX_HP) + 1;
+        broadcast({ t: 'heal', i: m.i | 0, by: p.id, hp: p.hp, max: MAX_HP });
+        break;
+      }
       case 'pick': {     // 퓨즈 줍기
         if (!inside(p) || FL.kind !== 'fuses') break;
         const i = m.i | 0, f = FUSES[i]; if (!f || G.st.fuses[i]) break;
