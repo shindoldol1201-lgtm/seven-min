@@ -237,7 +237,7 @@ const jump = monster(); jump.position.set(0, -2.32, -1.12); jump.visible = false
   const jl = new THREE.PointLight(0xff7050, 2.2, 2.5, 1.5); jl.position.set(hp.x + .1, hp.y + .05, hp.z + .4); jump.add(jl); }
 const eatMesh = monster(); eatMesh.visible = false; scene.add(eatMesh);
 const eatLight = new THREE.PointLight(0xb02010, 0, 2.5, 1.6); scene.add(eatLight);
-let eat = null, eatSeen = 0; // 잡아먹히는 연출 상태
+let eat = null; // 잡아먹히는 연출 상태
 const noiseTex = tex.noise(), noiseMat = new THREE.MeshBasicMaterial({ map: noiseTex });
 let mimMesh = null, mimFor = null;
 const mimState = { x: 0, z: 0, ry: 0 };
@@ -298,7 +298,7 @@ function chapterCard(title, body, ms = 5200, black = false) {
   c.classList.toggle('black', black); c.classList.add('on'); clearTimeout(c._t); c._t = setTimeout(() => c.classList.remove('on'), ms);
 }
 function onHurt(m) {
-  cancelValve(); jump.visible = true; setTimeout(() => { if (me.alive) jump.visible = false; }, 380);
+  cancelValve(); jump.visible = true; setTimeout(() => { jump.visible = false; }, 380);
   me.hp = m.hp; me.x = m.x; me.z = m.z; me.adren = performance.now() + 3000; me.stamina = 1; me.tired = false;
   S.scream(); S.slam(me.x, me.z); game.shake = 1.1; flashScreen('#a00000', .75); pulseHurt();
   toast(m.by === 'bed' || m.by === 'locker' ? '끌려 나왔다!' : '잡혔다 — 뿌리쳤다!', m.hp <= 1 ? '한 번 더 잡히면 끝이다 · 구급상자(+)를 찾아라' : `생명 ${m.hp} 남음 · 지금 달려라`);
@@ -399,9 +399,11 @@ function onKill(m) {
   if (m.id !== me.id) {
     toast(`${nameOf(m.id)} — 연락 두절`, { fire: '불길 속으로 사라졌다', collapse: '무너진 천장 아래', locker: '사물함에서 끌려 나왔다', bed: '침대 밑에서 끌려 나왔다', mimic: '팀원인 줄 알았던 것에게', monster: '그것에게 먹혔다' }[m.by] ?? '');
     if (me.alive && m.x != null) S.boom(m.x, m.z);
+    if (m.eat) onEat({ id: m.id, x: m.x, z: m.z, ...m.eat });
     return;
   }
   if (!me.alive) return;
+  if (m.eat) { me.alive = false; me.hidden = null; setLockerView(false); me.cam = false; onEat({ id: me.id, x: m.x, z: m.z, ...m.eat }); return; }   // 잡히자마자 먹는 연출
   me.alive = false; me.hidden = null; setLockerView(false); me.cam = false;
   const dead = ms => setTimeout(() => {
     me.deadView = true; $('deadBanner').classList.remove('hidden'); toast('사망', '이번 루프에서 당신은 잔류자다');
@@ -409,11 +411,6 @@ function onKill(m) {
   }, ms);
   if (m.by === 'fire') { flashScreen('#ff7a20', .9); S.scream(); }
   else if (m.by === 'collapse') { flashScreen('#ffffff', 1); S.boom(); game.shake = 1.2; }
-  else if (m.by === 'monster') { // 곧 'eat' 이 온다 — 안 오면 예전 점프스케어
-    const k0 = performance.now();
-    setTimeout(() => { if (eatSeen >= k0) return; jump.visible = true; S.scream(); game.shake = 1.4; flashScreen('#600000', .6); setTimeout(() => { jump.visible = false; }, 1300); dead(1400); }, 250);
-    return;
-  }
   else if (m.by !== 'unknown') {
     jump.visible = true; S.scream(); game.shake = 1.4; flashScreen('#600000', .6);
     setTimeout(() => { jump.visible = false; }, 1300);
@@ -425,7 +422,7 @@ function onKill(m) {
 const EAT_T = 3.3;
 function onEat(m) {
   if (m.id !== me.id) { mon.eatUntil = performance.now() + 3800; mon.eatRy = m.ry; return; }
-  eatSeen = performance.now();
+  jump.visible = false;
   const fwd = [Math.sin(m.ry), Math.cos(m.ry)]; // 괴물 → 나 방향
   const look = new THREE.Vector3(); camera.getWorldDirection(look);
   eat = { t0: performance.now(), x: m.x, z: m.z, ry: m.ry, fwd, look, bites: 0, cam: camera.position.clone() };

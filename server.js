@@ -215,7 +215,12 @@ function perceive(m) {
 function hurtPlayer(p, by, from) {
   if (!p.alive || G.t < (p.invuln ?? 0)) return false;
   p.hp = (p.hp ?? MAX_HP) - 1;
-  if (p.hp <= 0) { killPlayer(p, by); return true; }
+  if (p.hp <= 0) {
+    // 괴물에게 죽으면 '먹는 연출' 정보를 사망 메시지에 같이 실어 보낸다 (따로 보내면 늦게 도착할 수 있다)
+    const eat = by === 'mimic' ? null : (from.ry = Math.atan2(p.x - from.x, p.z - from.z), { mx: from.x, mz: from.z, ry: from.ry });
+    if (eat) from.wait = Math.max(from.wait ?? 0, 4);
+    killPlayer(p, by, eat); return true;
+  }
   p.invuln = G.t + 2.5;
   const dx = p.x - from.x, dz = p.z - from.z, d = Math.hypot(dx, dz) || 1;
   const [nx, nz] = slide(p.x, p.z, dx / d * 1.6, dz / d * 1.6, 0.32, G.st);
@@ -224,10 +229,10 @@ function hurtPlayer(p, by, from) {
   broadcast({ t: 'hurtFx', id: p.id, x: nx, z: nz });
   return true;
 }
-function killPlayer(p, by) {
+function killPlayer(p, by, eat = null) {
   if (!p.alive) return;
   p.alive = false; p.hidden = null; p.deathT = G.t;
-  broadcast({ t: 'kill', id: p.id, by, x: p.x, z: p.z });
+  broadcast({ t: 'kill', id: p.id, by, x: p.x, z: p.z, ...(eat ? { eat } : {}) });
 }
 
 function updateMonster(dt) {
@@ -305,7 +310,7 @@ function updateMonster(dt) {
         broadcast({ t: 'locker', x: m.checkLocker[0], y: m.checkLocker[1], hit: !!victim });
         if (victim) {
           const [hx, hy] = victim.hidden; unhide(victim);
-          hurtPlayer(victim, tile(hx, hy) === 'b' ? 'bed' : 'locker', m); m.wait = 3;
+          hurtPlayer(victim, tile(hx, hy) === 'b' ? 'bed' : 'locker', m); m.wait = victim.alive ? 3 : 4;
         }
         else m.wait = 1.2;
         m.state = 'idle'; m.checkLocker = null;
@@ -324,7 +329,6 @@ function updateMonster(dt) {
     if (!inside(p) || p.hidden) continue;
     if (dist(m, p) < 1.05 && G.t >= (p.invuln ?? 0)) {
       hurtPlayer(p, 'monster', m);
-      if (!p.alive) { m.ry = Math.atan2(p.x - m.x, p.z - m.z); broadcast({ t: 'eat', id: p.id, x: p.x, z: p.z, mx: m.x, mz: m.z, ry: m.ry }); }
       m.wait = p.alive ? 1.5 : 4; m.state = p.alive ? 'search' : 'idle'; m.searchT = 4; m.target = null;
       if (p.alive) broadcast({ t: 'event', e: 'roar' });
     }
@@ -504,7 +508,7 @@ function tick() {
       if (G.floor < FLOORS.length - 1) { nextFloor(escaped); return; }
       G.phase = 'won'; broadcast({ t: 'won', loop: G.loop, time: G.t, escaped, floor: G.floor }); return;
     }
-    if (!G.resetAt) G.resetAt = G.t + 3;
+    if (!G.resetAt) G.resetAt = G.t + 4.2 * K;   // 먹히는 연출(3.3초)이 끝까지 보이게 (G.t 는 K배 빠르게 흐른다)
   }
   if (G.t >= LOOP || (G.resetAt && G.t >= G.resetAt)) { endLoop(); return; }
 
