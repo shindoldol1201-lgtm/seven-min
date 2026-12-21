@@ -11,6 +11,23 @@ export function init() {
   const d = noiseBuf.getChannelData(0); let b = 0;
   for (let i = 0; i < d.length; i++) { const w = Math.random() * 2 - 1; b = (b + .02 * w) / 1.02; d[i] = w * .5 + b * 3; }
   ambience();
+  loadStep();
+}
+// 괴물 발소리 (public/sfx/monster_step.mp3): 녹음 안의 발 디딤 지점을 잘라 한 걸음씩 재생
+const STEP_AT = [.1, .49, 2.11, 4.06, 6.15, 8.19, 8.47, 12.53, 12.72];
+let stepBuf = null, biteBuf = null;
+const loadBuf = async url => { try { const r = await fetch(url); return await ctx.decodeAudioData(await r.arrayBuffer()); } catch (e) { console.warn('효과음을 못 불러옴 — 합성음 사용', url, e); return null; } };
+async function loadStep() {
+  [stepBuf, biteBuf] = await Promise.all([loadBuf('/sfx/monster_step.mp3'), loadBuf('/sfx/monster_bite.mp3')]);
+}
+// 괴물이 깨무는 소리 (public/sfx/monster_bite.mp3). x,z 를 주면 그 위치에서, 없으면 바로 귀 앞에서
+export function bite(g = 1, x, z) {
+  if (!ctx) return;
+  const dest = x == null ? master : panner(x, 1, z, 2.5, 1.2);
+  if (!biteBuf) { crunch(g); return; }
+  const s = ctx.createBufferSource(), gn = ctx.createGain();
+  s.buffer = biteBuf; s.playbackRate.value = .88 + Math.random() * .2; gn.gain.value = Math.min(2.2, 1.6 * g);
+  s.connect(gn); gn.connect(dest); s.start();
 }
 const now = () => ctx.currentTime;
 function noise(dur, { type = 'lowpass', f = 800, q = 1, g = .5, at = 0, dest, decay = true, attack = .005 } = {}) {
@@ -73,6 +90,14 @@ export function setAmbienceMood(mood) {
 // 괴물 발소리 (위치)
 export function monsterStep(x, z, loud = 1) {
   if (!ctx) return; const p = panner(x, .1, z, 2.5, 1.1);
+  if (stepBuf) {
+    const s = ctx.createBufferSource(), g = ctx.createGain(), t = now(), len = .38;
+    s.buffer = stepBuf; s.playbackRate.value = .92 + Math.random() * .14;
+    g.gain.setValueAtTime(Math.min(1.6, 1.1 * loud), t); g.gain.setValueAtTime(Math.min(1.6, 1.1 * loud), t + len * .6); g.gain.linearRampToValueAtTime(0, t + len);
+    s.connect(g); g.connect(p); s.start(t, Math.max(0, STEP_AT[(Math.random() * STEP_AT.length) | 0] - .02), len + .02);
+    tone(55, .2, { g: .25 * loud, dest: p, f2: 38 });   // 바닥 울림을 살짝 보강
+    return;
+  }
   noise(.18, { f: 260, g: .9 * loud, dest: p });
   tone(62, .22, { g: .55 * loud, dest: p, f2: 40 });
   if (Math.random() < .3) noise(.12, { type: 'bandpass', f: 1800, q: 4, g: .12 * loud, at: .05, dest: p }); // 뼈 소리

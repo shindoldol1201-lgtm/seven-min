@@ -28,7 +28,7 @@ const SENSOR_R = 7;        // 감지 반경(m)
 let nextSensor = 1;                              // 나온 뒤 다시 숨을 수 있을 때까지(초)
 
 // ---------------- 정적 파일 ----------------
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.glb': 'model/gltf-binary' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.glb': 'model/gltf-binary', '.mp3': 'audio/mpeg' };
 const ROUTES = [
   ['/shared/', path.join(ROOT, 'shared')],
   ['/lib/', path.join(ROOT, 'node_modules/three/build')],

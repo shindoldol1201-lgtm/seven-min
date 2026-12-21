@@ -264,7 +264,7 @@ function onMsg(m) {
     case 'loop': onLoop(m); break;
     case 'chapterEnd': chapterCard('', m.msg, 4200, true); break;
     case 'hurt': onHurt(m); break;
-    case 'hurtFx': if (m.id !== me.id) { S.slam(m.x, m.z); S.scream(); toast(`${nameOf(m.id)} 부상`, '한 번 더 잡히면 위험하다'); } break;
+    case 'hurtFx': if (m.id !== me.id) { S.slam(m.x, m.z); S.bite(.8, m.x, m.z); S.scream(); toast(`${nameOf(m.id)} 부상`, '한 번 더 잡히면 위험하다'); } break;
     case 'fuse': { const f = world.fuses[m.i]; if (f) f.g.visible = false; S.sensorPlace(); toast(`${TX.item ?? '퓨즈'} 확보 — ${m.by === me.id ? '나' : nameOf(m.by)}`, `들고 있는 ${TX.item ?? '퓨즈'} ${m.got}개 · ${TX.panel ?? '승강기 제어반(서남쪽)'}에 끼워라`); break; }
     case 'panel': if (world.panel) { S.clank(world.panel.wx, world.panel.wz, true); toast(`${TX.item ?? '퓨즈'} 장착 ${m.n}/${m.total}`, m.n >= m.total ? (TX.done ?? '승강기를 불렀다!') : '아직 부족하다'); } break;
     case 's': onSnap(m); break;
@@ -298,7 +298,7 @@ function chapterCard(title, body, ms = 5200, black = false) {
   c.classList.toggle('black', black); c.classList.add('on'); clearTimeout(c._t); c._t = setTimeout(() => c.classList.remove('on'), ms);
 }
 function onHurt(m) {
-  cancelValve(); jump.visible = true; setTimeout(() => { jump.visible = false; }, 380);
+  cancelValve(); S.bite(1);
   me.hp = m.hp; me.x = m.x; me.z = m.z; me.adren = performance.now() + 3000; me.stamina = 1; me.tired = false;
   S.scream(); S.slam(me.x, me.z); game.shake = 1.1; flashScreen('#a00000', .75); pulseHurt();
   toast(m.by === 'bed' || m.by === 'locker' ? '끌려 나왔다!' : '잡혔다 — 뿌리쳤다!', m.hp <= 1 ? '한 번 더 잡히면 끝이다 · 구급상자(+)를 찾아라' : `생명 ${m.hp} 남음 · 지금 달려라`);
@@ -412,8 +412,7 @@ function onKill(m) {
   if (m.by === 'fire') { flashScreen('#ff7a20', .9); S.scream(); }
   else if (m.by === 'collapse') { flashScreen('#ffffff', 1); S.boom(); game.shake = 1.2; }
   else if (m.by !== 'unknown') {
-    jump.visible = true; S.scream(); game.shake = 1.4; flashScreen('#600000', .6);
-    setTimeout(() => { jump.visible = false; }, 1300);
+    S.scream(); game.shake = 1.4; flashScreen('#600000', .6);
   }
   dead(1400);
 }
@@ -444,7 +443,7 @@ function updateEat(now) {
   // 물어뜯기 리듬
   const bt = [1.0, 1.45, 1.85, 2.2, 2.55, 2.85];
   while (eat.bites < bt.length && tau > bt[eat.bites]) {
-    eat.bites++; S.crunch(.7 + eat.bites * .08); game.shake = Math.max(game.shake, .35); flashScreen('#8a0000', .25 + eat.bites * .07);
+    eat.bites++; S.bite(.8 + eat.bites * .06); if (eat.bites % 2) S.crunch(.5); game.shake = Math.max(game.shake, .35); flashScreen('#8a0000', .25 + eat.bites * .07);
     if (eat.bites === 1) S.scream();
   }
   let bite = 0; for (const b of bt) { const d = tau - b; if (d > -.18 && d < .25) bite = Math.max(bite, d < 0 ? 1 + d / .18 : 1 - d / .25); }
@@ -1042,7 +1041,7 @@ function loop(now) {
   const mSpeed = Math.hypot(mon.x - prevX, mon.z - prevZ) / dt;
   animateWalk(monMesh, mon.mv ? mSpeed : 0, dt, true);
   if (mon.s === 'sleep') { monMesh.userData.neck.rotation.x = .3; }
-  if (now < (mon.eatUntil ?? 0)) { const et = 3.8 - (mon.eatUntil - now) / 1000; eatPose(monMesh, et, ease(et / .5), Math.max(0, Math.sin(et * 7)) ** 3); if (me.alive && frame % 25 === 0 && md0 < 18) S.crunch(Math.max(.15, 1 - md0 / 18)); }
+  if (now < (mon.eatUntil ?? 0)) { const et = 3.8 - (mon.eatUntil - now) / 1000; eatPose(monMesh, et, ease(et / .5), Math.max(0, Math.sin(et * 7)) ** 3); if (me.alive && frame % 25 === 0 && md0 < 18) S.bite(Math.max(.15, 1 - md0 / 18), mon.x, mon.z); }
   const md = Math.hypot(mon.x - me.x, mon.z - me.z);
   if (me.alive && mon.mv) { mon.stepD += mSpeed * dt; if (mon.stepD > 1.25) { mon.stepD = 0; S.monsterStep(mon.x, mon.z, mon.s === 'chase' ? 1.4 : 1); } }
   if (me.alive && mon.s !== 'sleep' && md < 15) { mon.hb -= dt; if (mon.hb <= 0) { const v = 1 - md / 15; S.heartbeat(.4 + v); mon.hb = 1.1 - v * .7; } }
