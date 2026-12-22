@@ -83,7 +83,7 @@ function resize() {
 addEventListener('resize', resize); resize();
 
 // ---------------- 맵 생성 (층마다 다시 만든다) ----------------
-const world = { kits: [], kitKey: '', lockers: [], beds: [], levers: {}, fixtures: [], fires: [], rubble: [], hands: [], sensors: new Map(), notes: [], fuses: [], panel: null, exit: null };
+const world = { keys: [], keyKey: '', kits: [], kitKey: '', lockers: [], beds: [], levers: {}, fixtures: [], fires: [], rubble: [], hands: [], sensors: new Map(), notes: [], fuses: [], panel: null, exit: null };
 const wallMat = Mat({ tex: PBR.wall(), r: .8, bump: 1.6, env: .12 });
 const floorMat = Mat({ tex: PBR.floor([W, H]), r: .6, bump: .8, env: .35 });
 const ceilMat = Mat({ tex: PBR.ceil([W, H]), r: .9, bump: 1 });
@@ -105,8 +105,8 @@ function buildWorld() {
   builtFloor = FLOOR_I;
   level.traverse(o => { if (o.geometry) o.geometry.dispose(); });
   level.clear();
-  for (const k of world.kits ?? []) scene.remove(k.g);
-  Object.assign(world, { kits: [], kitKey: '', lockers: [], beds: [], levers: {}, fixtures: [], fires: [], rubble: [], notes: [], fuses: [], valves: [], steam: [], panel: null, exit: null });
+  for (const k of [...(world.kits ?? []), ...(world.keys ?? [])]) scene.remove(k.g);
+  Object.assign(world, { keys: [], keyKey: '', kits: [], kitKey: '', lockers: [], beds: [], levers: {}, fixtures: [], fires: [], rubble: [], notes: [], fuses: [], valves: [], steam: [], panel: null, exit: null });
   for (const s of world.sensors.values()) scene.remove(s.g); world.sensors.clear();
   const add = o => { level.add(o); return o; };
   const cells = [];
@@ -273,6 +273,7 @@ function onMsg(m) {
     case 'bottle': onBottle(m); break;
     case 'tp': me.x = m.x; me.z = m.z; me.yaw = m.ry + Math.PI; me.hidden = null; setLockerView(false); break;
     case 'kill': onKill(m); break;
+    case 'key': { const k = world.keys[m.i]; if (k) { k.used = true; k.g.visible = false; } S.chime(); toast(`열쇠 조각 ${m.got}/${m.need} — ${m.by === me.id ? '나' : nameOf(m.by)}`, m.got >= m.need ? '비상구 열쇠가 맞춰졌다!' : '아직 부족하다 — 지도(M)의 열쇠 표시를 찾아라'); break; }
     case 'heal': { const k = world.kits[m.i]; if (k) { k.used = true; k.g.visible = false; } if (m.by === me.id) { me.hp = m.hp; S.sensorPlace(); flashScreen('#40ff80', .18); toast('응급 처치', `생명 ${m.hp}/${m.max} — 붕대를 감았다`); } else toast('', `${nameOf(m.by)}이(가) 구급상자를 썼다`); break; }
     case 'eat': onEat(m); break;
     case 'event': onEvent(m.e); break;
@@ -359,6 +360,28 @@ function syncKits(kits) {
   for (const k of world.kits) { const used = !!kits[k.i]?.[2]; if (used !== k.used) { k.used = used; k.g.visible = !used; } }
 }
 
+// ---------------- 비상구 열쇠 조각 ----------------
+let keyMat = null;
+function keyModel() {
+  keyMat ??= Mat({ color: 0xc8a040, m: .85, r: .3, env: .8, e: 0x302000, ei: .8 });
+  const g = new THREE.Group(), k = new THREE.Group(); k.position.y = .6; g.add(k);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(.07, .018, 10, 24), keyMat); ring.position.y = .1; k.add(ring);
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(.014, .014, .22, 10), keyMat); shaft.position.y = -.06; k.add(shaft);
+  for (const [y, w] of [[-.14, .06], [-.1, .045]]) { const t = new THREE.Mesh(new THREE.BoxGeometry(w, .022, .016), keyMat); t.position.set(w / 2, y, 0); k.add(t); }
+  const glow = new THREE.PointLight(0xffc860, 1.2, 3, 2); glow.position.y = .6; g.add(glow);
+  g.userData.spin = k; return g;
+}
+function syncKeys(keys) {
+  if (!keys) return;
+  const key = keys.map(k => k[0] + ',' + k[1]).join(';');
+  if (key !== world.keyKey) {
+    for (const k of world.keys) scene.remove(k.g);
+    world.keyKey = key;
+    world.keys = keys.map(([x, y], i) => { const g = keyModel(); g.position.set(center(x), 0, center(y)); scene.add(g); return { i, g, wx: center(x), wz: center(y), used: false }; });
+  }
+  for (const k of world.keys) { const used = !!keys[k.i]?.[2]; if (used !== k.used) { k.used = used; k.g.visible = !used; } }
+}
+
 function onSnap(m) {
   game.time = m.time; game.recvAt = performance.now(); game.loop = m.loop;
   const prev = game.st; game.st = m.st; game.levers = m.levers; game.synced = m.synced;
@@ -366,7 +389,7 @@ function onSnap(m) {
   if (m.st.collapsed && !prev.collapsed) applyCollapse();
   if (m.st.sprinkled && !prev.sprinkled) applySprinkler();
   if (m.st.exitOpen && !prev.exitOpen) applyExit();
-  syncKits(m.st.kits);
+  syncKits(m.st.kits); syncKeys(m.st.keys);
   if (m.st.fuses) for (const f of world.fuses) f.g.visible = !m.st.fuses[f.i];
   if (m.st.valves) for (const v of world.valves) if (v.on !== !!m.st.valves[v.i]) setValveVisual(v, !!m.st.valves[v.i]);
   for (const p of m.players) {
@@ -482,6 +505,7 @@ function onEvent(e) {
     case 'blackoutEnd': toast('', '비상 전원이 들어왔다'); break;
     case 'elevCall': S.chime(); toast(...(TX.call ? [TX.call[0], FLOOR.elevWait + TX.call[1]] : ['승강기가 올라오는 중', `${FLOOR.elevWait}초 뒤 서쪽 승강기 홀 — 그때까지 버텨라`])); break;
     case 'shutter': S.alarm(5); game.shake = .6; toast(...(TX.shutter ? [TX.shutter[0], FLOOR.shutterWait + TX.shutter[1]] : ['정문 셔터가 올라가기 시작했다', `${FLOOR.shutterWait}초 — 그것이 소리를 들었다`])); showSub(TX.shutterSub ?? '[철컹— 끼이이익—] 로비 전체에 셔터 소리가 울린다.', 5); break;
+    case 'statueBreak': if (me.alive) { S.stinger(); game.shake = .5; showSub('[끼긱—] 그것이 시선을 뿌리치고 달려든다! 계속 쳐다보는 것만으론 못 막는다.', 3.5); } break;
     case 'lured': if (me.alive) showSub('[쨍그랑—] 그것이 홱 고개를 돌려 소리 쪽으로 간다!', 3); break;
     case 'roar': if (me.alive) S.stinger(); break;
     case 'hunt': if (me.alive) { S.whisper(); S.breath(me.x + Math.sin(me.yaw) * 3, me.z + Math.cos(me.yaw) * 3); pulseHurt(); showSub('…그것이 네 냄새를 맡았다. 이쪽으로 온다.', 4); } break;
@@ -690,6 +714,7 @@ function nearestInteract() {
   }
   const near = (o, r = 1.6) => Math.hypot(o.wx - me.x, o.wz - me.z) < r;
   for (const n of world.notes) if (near(n, 1.5)) { const d = Math.hypot(n.wx - me.x, n.wz - me.z); if (d < bd) { bd = d; best = { kind: 'note', o: n, label: `쪽지 읽기 — ${FLOOR.notes[n.i]?.t ?? ''}` }; } }
+  for (const k of world.keys) if (!k.used && near(k, 1.6)) { const d = Math.hypot(k.wx - me.x, k.wz - me.z); if (d < bd) { bd = d; best = { kind: 'key', o: k, label: `비상구 열쇠 조각 줍기 (${game.st.keyGot ?? 0}/${game.st.keyNeed ?? 0})` }; } }
   for (const k of world.kits) if (!k.used && near(k, 1.6)) { const d = Math.hypot(k.wx - me.x, k.wz - me.z); if (d < bd) { bd = d; best = { kind: 'kit', o: k, label: (me.hp ?? 3) >= (me.maxHp ?? 3) ? '구급상자 (다쳤을 때 쓰자)' : '구급상자 쓰기 — 생명 +1' }; } }
   for (const f of world.fuses) if (f.g.visible && near(f, 1.7)) { const d = Math.hypot(f.wx - me.x, f.wz - me.z); if (d < bd) { bd = d; best = { kind: 'fuse', o: f, label: TX.pick ?? '퓨즈 줍기' }; } }
   if (world.panel) consider(world.panel, 'panel', game.st.exitAt ? null : (game.st.fuseIn ?? 0) >= world.fuses.length ? (TX.panelCall ?? '승강기 호출') : `${TX.panelAct ?? '퓨즈 끼우기'} (${game.st.fuseIn ?? 0}/${world.fuses.length})`);
@@ -713,6 +738,7 @@ function interact() {
   if (it.kind === 'note') { openNote(it.o.i); return; }
   if (it.kind === 'fuse') { send({ t: 'pick', i: it.o.i }); return; }
   if (it.kind === 'kit') { send({ t: 'heal', i: it.o.i }); return; }
+  if (it.kind === 'key') { send({ t: 'key', i: it.o.i }); return; }
   if (it.kind === 'panel') { send({ t: 'panel' }); return; }
   if (it.kind.startsWith('valve:')) { startValve(+it.kind.slice(6)); return; }
   if (it.kind.startsWith('lever:')) send({ t: 'lever', which: it.kind.slice(6) });
@@ -873,7 +899,7 @@ function movePlayer(dt) {
   const adren = performance.now() < (me.adren ?? 0);
   if (me.reading && il > 0) closeNote();
   const speed = (crouch ? 1.6 : sprint ? 5.1 : 3.0) * (adren && !crouch ? 1.25 : 1);
-  if (sprint && !adren) { me.stamina -= dt / 6.5; me.tired = me.stamina <= .02; } else me.stamina = Math.min(1, me.stamina + dt * (il > 0 ? .12 : .22));
+  if (sprint && !adren) { me.stamina -= dt / 10; me.tired = me.stamina <= .02; } else me.stamina = Math.min(1, me.stamina + dt * (il > 0 ? .16 : .3));
   if (me.tired && me.stamina > .35) me.tired = false;
   const [nx, nz] = slide(me.x, me.z, ix * speed * dt, iz * speed * dt, .32, game.st);
   const moved = Math.hypot(nx - me.x, nz - me.z); me.x = nx; me.z = nz;
@@ -902,6 +928,7 @@ function drawMap() {
   for (const [k, l] of Object.entries(world.levers)) x.fillText(FLOOR.kind === 'shutter' ? (TX.mapLever ?? '⚡셔터') : '⚡' + k, center(l.x) / CELL * s, center(l.y) / CELL * s + 5);
   for (const v of world.valves) { x.fillStyle = game.st.valves?.[v.i] ? '#108040' : '#b02020'; x.fillText((game.st.valves?.[v.i] ? '✔' : '⚙') + (TX.valve ? TX.valve.split(' ').pop() : '밸브'), center(v.x) / CELL * s, center(v.y) / CELL * s + 5); }
   x.fillStyle = '#b02020';
+  x.save(); x.fillStyle = '#b08010'; for (const k of world.keys) if (!k.used) x.fillText('🔑', k.wx / CELL * s, k.wz / CELL * s + 5); x.restore();
   x.save(); x.fillStyle = '#c01818'; for (const k of world.kits) if (!k.used) x.fillText('✚', k.wx / CELL * s, k.wz / CELL * s + 5); x.restore();
   if (world.panel) x.fillText('⚡제어반', center(world.panel.x) / CELL * s, center(world.panel.y) / CELL * s + 5);
   if (world.exit) { const e = world.exit; x.fillStyle = '#108040'; x.fillText(FLOOR.exitMap, center(e.x + e.f[0] * 2) / CELL * s, center(e.y + e.f[1] * 1.2) / CELL * s + 5); }
@@ -943,6 +970,12 @@ function tags(list) {
 }
 
 function objective(c) {
+  const base = objectiveBase(c), st = game.st, need = st.keyNeed ?? 0, got = st.keyGot ?? 0;
+  if (!me.alive || me.escaped || !need || got >= need) return base;
+  if (st.exitOpen) return `출구가 잠겨 있다 — 비상구 열쇠 조각을 모아라 (${got}/${need}, 지도의 🔑)`;
+  return `${base} · 열쇠 조각 ${got}/${need}`;
+}
+function objectiveBase(c) {
   const T = Object.fromEntries(Object.entries(net.T).map(([k, v]) => [k, v / net.K]));
   if (!me.alive) return '잔류자 — 괴물은 안 보인다. 팀원을 보고, 손자국(E)으로 길을 알려라';
   if (me.escaped) return '탈출 — 팀원을 기다리는 중';
@@ -1027,6 +1060,7 @@ function loop(now) {
     world.lightPool.forEach((l, i) => { l.userData.f = sorted[i]; if (sorted[i]) l.position.set(sorted[i].x, WALL_H - .35, sorted[i].z); });
   }
   for (const l of world.lightPool) { const f = l.userData.f; l.intensity = f ? f.lvl * (fire ? 7 : 6) : 0; l.color.set(fire || game.st.rage ? 0xff3a1a : 0xdfeaff); }
+  for (const k of world.keys) if (!k.used) { const sp = k.g.userData.spin; sp.rotation.y += dt * 1.8; sp.position.y = .6 + Math.sin(now / 450 + k.i) * .06; }
   for (const f of world.fuses) if (f.g.visible) { f.g.rotation.y += dt * 1.5; f.g.position.y = .55 + Math.sin(now / 400 + f.i) * .06; }
   if (fire && !game.st.sprinkled) { world.fireLight.intensity = 26 + Math.random() * 14; for (const f of world.fires) if (f.ft) f.ft.userData.draw(now / 1000); }
   const fireD = world.fireAt ? Math.hypot(me.x - world.fireAt[0], me.z - world.fireAt[1]) : 99; S.setLevel('fire', fire && !game.st.sprinkled ? Math.max(0, .35 - fireD / 40) : 0);

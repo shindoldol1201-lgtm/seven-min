@@ -80,12 +80,16 @@ function loadFloor(i) {
   learn.heat.fill(0); learn.lockerUse.clear(); learn.tracks = [];
   G.keptFuses = [];   // 제어반에 이미 끼운 퓨즈는 루프가 바뀌어도 남는다
   G.keptValves = [];  // 잠근 밸브도 남는다
+  G.keptKeys = 0;     // 주운 열쇠 조각도 남는다
 }
 // 탈출구가 열리는 시각: 루프가 끝나기 전에는 반드시 열리게
 const openAt = wait => Math.max(G.t + 5, Math.min(G.t + wait, LOOP - 12));
 const START_FLOOR = +process.env.FLOOR || 0;
 const MAX_HP = 3;
 const KITS = 3;      // 루프마다 맵에 놓이는 구급상자 수 (생명 1칸 회복)
+// 층마다 늘어나는 할 일: 출구를 열려면 맵에 흩어진 '비상구 열쇠 조각'을 모아야 한다 (모은 조각은 루프가 바뀌어도 남는다)
+const KEYS_NEED = [0, 1, 1, 2, 2, 3, 3, 4, 4, 5];
+const keysNeed = () => KEYS_NEED[G.floor] ?? 5;
 loadFloor(START_FLOOR);
 
 const rnd = (a = 0, b = 1) => a + Math.random() * (b - a);
@@ -127,7 +131,7 @@ function newMonster() {
   return { x: center(MSPAWN[0]), z: center(MSPAWN[1]), ry: Math.PI, state: 'sleep', goal: null, path: null, repath: 0,
     moving: false, wait: 0, target: null, lastKnown: null, searchT: 0, ambushUntil: 0, checkLocker: null, roar: 0 };
 }
-const monSpeed = s => (({ patrol: 2.2, investigate: FL.blind ? 3.9 : 3.4, search: 2.7, hunt: 2.4, lure: 3.6, chase: Math.min(5.2, 4.6 + 0.1 * (G.loop - 1) + 0.05 * G.floor + (G.st.rage ? 0.3 : 0)), locker: 3.4 })[s] ?? 0) * (FL.statue ? 1.45 : 1);
+const monSpeed = s => (1 + (s === 'patrol' || s === 'search' ? 0.025 * G.floor : 0)) * (({ patrol: 2.2, investigate: FL.blind ? 3.9 : 3.4, search: 2.7, hunt: 2.4, lure: 3.6, chase: Math.min(5.4, 4.6 + 0.1 * (G.loop - 1) + 0.08 * G.floor + (G.st.rage ? 0.3 : 0)), locker: 3.4 })[s] ?? 0) * (FL.statue ? 1.45 : 1);
 
 function setGoal(m, x, y) {
   const [gx, gy] = nearestWalkable(x, y);
@@ -244,6 +248,17 @@ function updateMonster(dt) {
   if (FL.statue) {
     m.frozen = [...players.values()].some(p => inside(p) && !p.hidden && dist(m, p) < (p.flash ? 22 : 9) &&
       angDiff(Math.atan2(m.x - p.x, m.z - p.z), p.ry ?? 0) < 0.6 && lineOfSight(p.x, p.z, m.x, m.z, G.st));
+    // 한 사람이 계속 쳐다보며 묶어 두는 걸 막는다: 3.5초 넘게 굳어 있으면 시선을 뿌리치고 3초간 돌진한다
+    if (G.t < (m.breakUntil ?? 0)) m.frozen = false;
+    else if (m.frozen) {
+      m.stareT = (m.stareT ?? 0) + dt / K;
+      if (m.stareT > 3.5) {
+        m.frozen = false; m.stareT = 0; m.breakUntil = G.t + 3 * K;
+        const tgt = [...players.values()].filter(p => inside(p) && !p.hidden).sort((a, b) => dist(m, a) - dist(m, b))[0];
+        if (tgt) { m.state = 'chase'; m.target = tgt.id; m.lastKnown = { x: tgt.x, z: tgt.z }; m.lastSeenT = G.t; }
+        broadcast({ t: 'event', e: 'statueBreak' });
+      }
+    } else m.stareT = Math.max(0, (m.stareT ?? 0) - dt / K * .5);
     if (m.frozen) { m.moving = false; return; }
   }
 
@@ -266,7 +281,7 @@ function updateMonster(dt) {
   else if (heard && m.state !== 'chase' && m.state !== 'locker') { m.state = 'investigate'; setGoal(m, cellOf(heard.x), cellOf(heard.z)); }
   // 사냥: 가끔 누군가의 냄새를 맡고 그 근처로 곧장 온다
   else if (!FL.blind && !FL.statue && (m.state === 'patrol' || m.state === 'idle' || m.state === 'ambush') && G.t >= G.huntAt) {
-    G.huntAt = G.t + rnd(75, 110) * K;
+    G.huntAt = G.t + rnd(75, 110) * Math.max(.7, 1 - .035 * G.floor) * K;   // 위층일수록 자주
     // 웅크리고 있거나 숨은 사람 냄새는 못 맡는다. 대충 근처(±4칸)까지만 온다.
     const prey = [...players.values()].filter(q => inside(q) && !q.hidden && !q.crouch);
     if (prey.length) {
@@ -391,6 +406,10 @@ function startLoop(fresh) {
     const kits = [], pool = [...KIT_SPOTS].sort(() => Math.random() - .5);
     for (const c of pool) { if (kits.length >= KITS) break; if (kits.every(k => Math.hypot(k[0] - c[0], k[1] - c[1]) >= 8)) kits.push(c); }
     G.st.kits = kits.map(([x, y]) => [x, y, 0]);
+    // 열쇠 조각: 아직 못 주운 만큼, 구급상자·서로와 떨어진 곳에
+    const left = Math.max(0, keysNeed() - G.keptKeys), keys = [];
+    for (const c of pool) { if (keys.length >= left) break; if ([...kits, ...keys].every(k => Math.hypot(k[0] - c[0], k[1] - c[1]) >= 6)) keys.push(c); }
+    G.st.keys = keys.map(([x, y]) => [x, y, 0]); G.st.keyNeed = keysNeed(); G.st.keyGot = G.keptKeys;
   }
   if (FL.kind === 'fuses') { const kept = G.keptFuses ?? []; G.st.fuses = FUSES.map((_, i) => kept.includes(i) ? -1 : 0); G.st.fuseIn = kept.length; }
   mon = newMonster(); mim = null;
@@ -484,7 +503,10 @@ function tick() {
     // 화재
     if (burning(cellOf(p.x), cellOf(p.z), G.st)) { p.burn += TICK; if (p.burn > 0.7) killPlayer(p, 'fire'); } else p.burn = Math.max(0, p.burn - TICK);
     // 탈출
-    if (G.st.exitOpen && tile(cellOf(p.x), cellOf(p.z)) === 'E') { p.escaped = true; p.hidden = null; broadcast({ t: 'escaped', id: p.id }); }
+    if (G.st.exitOpen && tile(cellOf(p.x), cellOf(p.z)) === 'E') {
+      if ((G.st.keyGot ?? 0) < (G.st.keyNeed ?? 0)) { if (G.t > (p.lockMsg ?? 0)) { p.lockMsg = G.t + 4 * K; send(p, { t: 'toast', msg: `출구가 잠겨 있다 — 비상구 열쇠 조각 ${G.st.keyGot}/${G.st.keyNeed}` }); } }
+      else { p.escaped = true; p.hidden = null; broadcast({ t: 'escaped', id: p.id }); }
+    }
     // 학습 데이터
     if (p.alive) G.curHeat[cellOf(p.z) * W + cellOf(p.x)] += TICK;
   }
@@ -581,6 +603,14 @@ wss.on('connection', ws => {
       }
       case 'unhide': unhide(p); break;
       case 'lever': if (m.which === 'A' || m.which === 'B') pullLever(p, m.which); break;
+      case 'key': {      // 비상구 열쇠 조각 줍기
+        if (!inside(p) || p.hidden) break;
+        const k = G.st.keys?.[m.i | 0]; if (!k || k[2]) break;
+        if (Math.hypot(center(k[0]) - p.x, center(k[1]) - p.z) > CELL) break;
+        k[2] = p.id; G.keptKeys++; G.st.keyGot = G.keptKeys;
+        broadcast({ t: 'key', i: m.i | 0, by: p.id, got: G.st.keyGot, need: G.st.keyNeed });
+        break;
+      }
       case 'heal': {     // 구급상자: 생명 1칸 회복 (한 번 쓰면 이번 루프엔 끝)
         if (!inside(p) || p.hidden) break;
         const k = G.st.kits?.[m.i | 0]; if (!k || k[2]) break;
