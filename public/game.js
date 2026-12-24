@@ -318,6 +318,7 @@ function onLoop(m) {
   setLockerView(false); $('deadBanner').classList.add('hidden'); jump.visible = false;
   resetWorld();
   buildGhosts(m.ghosts);
+  if (m.diff && m.diff.n !== game.diffN) { game.diffN = m.diff.n; setTimeout(() => toast(`인원 ${m.diff.n}명 난이도`, m.diff.label), (newFloor || m.loop === 1) ? 9000 : 3600); }
   if ((newFloor || m.loop === 1) && !m.late) {
     chapterCard(FLOOR.intro[0], FLOOR.intro[1], 6000, true);
     setTimeout(() => toast(FLOOR.name, FLOOR_I === 0 ? '눈을 떴다. 계단실이다.' : '바닥에 떨어진 쪽지를 찾아 읽어 봐라 (E)'), 6200);

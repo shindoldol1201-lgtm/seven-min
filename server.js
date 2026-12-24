@@ -89,7 +89,14 @@ const MAX_HP = 3;
 const KITS = 3;      // 루프마다 맵에 놓이는 구급상자 수 (생명 1칸 회복)
 // 층마다 늘어나는 할 일: 출구를 열려면 맵에 흩어진 '비상구 열쇠 조각'을 모아야 한다 (모은 조각은 루프가 바뀌어도 남는다)
 const KEYS_NEED = [0, 1, 1, 2, 2, 3, 3, 4, 4, 5];
-const keysNeed = () => KEYS_NEED[G.floor] ?? 5;
+// 인원수별 난이도 (루프 시작 때 접속 인원으로 정한다)
+//  spd: 추격 속도 가산(m/s) · see/hear: 시야·청각 거리 배율 · hunt: 냄새 사냥 간격 배율 · keys: 열쇠 조각 가감 · kits: 구급상자 수
+const DIFF = n => n <= 1 ? { n, spd: -0.35, see: 0.85, hear: 0.85, hunt: 1.3, keys: -1, kits: 4, mim: 0, label: '혼자 — 괴물이 조금 느리고 둔하다' }
+  : n === 2 ? { n, spd: 0, see: 1, hear: 1, hunt: 1, keys: 0, kits: 3, mim: 0, label: '2명 — 기본 난이도' }
+  : n === 3 ? { n, spd: 0.15, see: 1.08, hear: 1.1, hunt: 0.9, keys: 1, kits: 3, mim: 0, label: '3명 — 괴물이 더 빠르고 예민하다 · 열쇠 조각 +1' }
+  : { n, spd: 0.3, see: 1.15, hear: 1.2, hunt: 0.8, keys: n >= 5 ? 2 : 1, kits: 3, mim: 1, label: `${n}명 — 괴물이 훨씬 빠르고 예민하다 · 열쇠 조각 +${n >= 5 ? 2 : 1} · 복제체가 한 루프 일찍` };
+const D = () => G.diff ?? DIFF(2);
+const keysNeed = () => { const b = KEYS_NEED[G.floor] ?? 5; return b ? Math.max(0, b + D().keys) : 0; };
 loadFloor(START_FLOOR);
 
 const rnd = (a = 0, b = 1) => a + Math.random() * (b - a);
@@ -131,7 +138,7 @@ function newMonster() {
   return { x: center(MSPAWN[0]), z: center(MSPAWN[1]), ry: Math.PI, state: 'sleep', goal: null, path: null, repath: 0,
     moving: false, wait: 0, target: null, lastKnown: null, searchT: 0, ambushUntil: 0, checkLocker: null, roar: 0 };
 }
-const monSpeed = s => (1 + (s === 'patrol' || s === 'search' ? 0.025 * G.floor : 0)) * (({ patrol: 2.2, investigate: FL.blind ? 3.9 : 3.4, search: 2.7, hunt: 2.4, lure: 3.6, chase: Math.min(5.4, 4.6 + 0.1 * (G.loop - 1) + 0.08 * G.floor + (G.st.rage ? 0.3 : 0)), locker: 3.4 })[s] ?? 0) * (FL.statue ? 1.45 : 1);
+const monSpeed = s => (1 + (s === 'patrol' || s === 'search' ? 0.025 * G.floor : 0) + (s === 'chase' ? 0 : D().spd * 0.1)) * (({ patrol: 2.2, investigate: FL.blind ? 3.9 : 3.4, search: 2.7, hunt: 2.4, lure: 3.6, chase: Math.min(5.7, 4.6 + 0.1 * (G.loop - 1) + 0.08 * G.floor + D().spd + (G.st.rage ? 0.3 : 0)), locker: 3.4 })[s] ?? 0) * (FL.statue ? 1.45 : 1);
 
 function setGoal(m, x, y) {
   const [gx, gy] = nearestWalkable(x, y);
@@ -205,11 +212,11 @@ function perceive(m) {
     if (!inside(p)) continue;
     const d = dist(m, p);
     if (p.hidden) continue;
-    const range = FL.blind ? 2.2 : (p.flash ? 20 : 12) * (p.crouch ? 0.65 : 1) * (FL.dark && !p.flash ? 0.8 : 1) * (FL.fog ? 0.6 : 1);
+    const range = D().see * (FL.blind ? 2.2 : (p.flash ? 20 : 12)) * (p.crouch ? 0.65 : 1) * (FL.dark && !p.flash ? 0.8 : 1) * (FL.fog ? 0.6 : 1);
     const ang = angDiff(Math.atan2(p.x - m.x, p.z - m.z), m.ry);
     // 쫓는 중에도 등 뒤까지 보이진 않는다 (시야 약 200도)
     if (d < range && (ang < 1.1 || d < 3 || (m.state === 'chase' && ang < 1.75)) && lineOfSight(m.x, m.z, p.x, p.z, G.st)) { if (d < sd) { sd = d; seen = p; } }
-    const nr = [0, 8, 18][p.noise ?? 0] * (FL.blind ? 1.7 : 1);
+    const nr = [0, 8, 18][p.noise ?? 0] * (FL.blind ? 1.7 : 1) * D().hear;
     if (d < nr && d < hd) { hd = d; heard = { x: p.x, z: p.z }; }
   }
   return { seen, heard };
@@ -281,7 +288,7 @@ function updateMonster(dt) {
   else if (heard && m.state !== 'chase' && m.state !== 'locker') { m.state = 'investigate'; setGoal(m, cellOf(heard.x), cellOf(heard.z)); }
   // 사냥: 가끔 누군가의 냄새를 맡고 그 근처로 곧장 온다
   else if (!FL.blind && !FL.statue && (m.state === 'patrol' || m.state === 'idle' || m.state === 'ambush') && G.t >= G.huntAt) {
-    G.huntAt = G.t + rnd(75, 110) * Math.max(.7, 1 - .035 * G.floor) * K;   // 위층일수록 자주
+    G.huntAt = G.t + rnd(75, 110) * Math.max(.7, 1 - .035 * G.floor) * D().hunt * K;   // 위층일수록 자주
     // 웅크리고 있거나 숨은 사람 냄새는 못 맡는다. 대충 근처(±4칸)까지만 온다.
     const prey = [...players.values()].filter(q => inside(q) && !q.hidden && !q.crouch);
     if (prey.length) {
@@ -400,11 +407,12 @@ function startLoop(fresh) {
   G.t = 0; G.st = {}; G.levers = {}; G.synced = false; G.fired = new Set(); G.hands = []; G.resetAt = 0;
   G.sensors = []; G.curTracks = {}; G.curHeat.fill(0); G.curLockers = new Map(); G.recT = 0; G.noiseEvent = null; G.lure = null;
   G.phase = 'run';
-  G.huntAt = T.monsterWake + 30 * K;
+  G.diff = DIFF(Math.max(1, players.size));
+  G.huntAt = T.monsterWake + 30 * D().hunt * K;
   if (FL.kind === 'valves') G.st.valves = VALVES.map((_, i) => G.keptValves.includes(i) ? 1 : 0);
   { // 구급상자: 서로 8칸 이상 떨어진 3곳
     const kits = [], pool = [...KIT_SPOTS].sort(() => Math.random() - .5);
-    for (const c of pool) { if (kits.length >= KITS) break; if (kits.every(k => Math.hypot(k[0] - c[0], k[1] - c[1]) >= 8)) kits.push(c); }
+    for (const c of pool) { if (kits.length >= D().kits) break; if (kits.every(k => Math.hypot(k[0] - c[0], k[1] - c[1]) >= 8)) kits.push(c); }
     G.st.kits = kits.map(([x, y]) => [x, y, 0]);
     // 열쇠 조각: 아직 못 주운 만큼, 구급상자·서로와 떨어진 곳에
     const left = Math.max(0, keysNeed() - G.keptKeys), keys = [];
@@ -415,7 +423,7 @@ function startLoop(fresh) {
   mon = newMonster(); mim = null;
   spawnPlayers();
   const ghosts = learn.tracks[G.loop - 1] ?? null;
-  broadcast({ t: 'loop', floor: G.floor, loop: G.loop, len: LOOP, T, ghosts, spawns: Object.fromEntries([...players.values()].map(p => [p.id, [p.x, p.z, p.ry]])) });
+  broadcast({ t: 'loop', floor: G.floor, loop: G.loop, len: LOOP, T, diff: { n: D().n, label: D().label }, ghosts, spawns: Object.fromEntries([...players.values()].map(p => [p.id, [p.x, p.z, p.ry]])) });
 }
 function endLoop() {
   learn.tracks[G.loop] = G.curTracks;
@@ -518,7 +526,7 @@ function tick() {
       tr.pts.push([+G.t.toFixed(2), +p.x.toFixed(2), +p.z.toFixed(2), +p.ry.toFixed(2), p.crouch ? 1 : 0, p.hidden ? 1 : 0]);
     }
   }
-  if (G.loop >= (FL.mimicLoop ?? 4) && !mim && G.t >= T.monsterWake + 5 * K) mim = spawnMimic() ?? { gone: true };
+  if (G.loop >= Math.max(1, (FL.mimicLoop ?? 4) - D().mim) && !mim && G.t >= T.monsterWake + 5 * K) mim = spawnMimic() ?? { gone: true };
   updateMonster(TICK);
   updateMimic(TICK);
 
